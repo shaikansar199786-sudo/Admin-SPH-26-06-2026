@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { db, storage } from '../../firebase';
-import { collection, addDoc, serverTimestamp, query, where, getDocs } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { Camera, Upload, AlertCircle, CheckCircle2, Image as ImageIcon, X } from 'lucide-react';
 
@@ -18,7 +18,30 @@ const ClinicCleaningTab = ({ userData }) => {
   };
 
   const todayStr = getTodayStr();
-  const isThursday = new Date().getDay() === 4;
+  const [branchMandatoryDate, setBranchMandatoryDate] = useState(null);
+
+  useEffect(() => {
+    if (userData?.role !== 'hr' && userData?.branchId) {
+      const fetchBranchData = async () => {
+        try {
+          const docSnap = await getDoc(doc(db, 'users', userData.branchId));
+          if (docSnap.exists() && docSnap.data().mandatoryCleaningDate) {
+            setBranchMandatoryDate(docSnap.data().mandatoryCleaningDate);
+          } else {
+            const q = query(collection(db, 'users'), where('role', '==', 'branch'), where('name', '==', userData.branchName));
+            const snap = await getDocs(q);
+            if (!snap.empty && snap.docs[0].data().mandatoryCleaningDate) {
+              setBranchMandatoryDate(snap.docs[0].data().mandatoryCleaningDate);
+            }
+          }
+        } catch(e) { console.error(e); }
+      };
+      fetchBranchData();
+    }
+  }, [userData?.branchId, userData?.branchName, userData?.role]);
+
+  const effectiveMandatoryDate = branchMandatoryDate || userData?.mandatoryCleaningDate;
+  const isMandatoryDay = effectiveMandatoryDate === todayStr || (!effectiveMandatoryDate && new Date().getDay() === 4);
 
   useEffect(() => {
     const fetchTodayPhotos = async () => {
@@ -148,23 +171,23 @@ const ClinicCleaningTab = ({ userData }) => {
       </div>
 
       <div className="glass-panel" style={{ padding: '24px', marginBottom: '24px' }}>
-        {isThursday ? (
+        {isMandatoryDay ? (
           <div style={{ padding: '16px', background: '#eff6ff', color: '#1d4ed8', borderRadius: '12px', display: 'flex', alignItems: 'flex-start', gap: '12px', marginBottom: '24px', border: '1px solid #bfdbfe' }}>
             <AlertCircle size={20} style={{ marginTop: '2px' }} />
             <div>
-              <h3 style={{ margin: '0 0 4px 0', fontSize: '1rem', fontWeight: '700' }}>Mandatory Thursday Cleaning Upload</h3>
+              <h3 style={{ margin: '0 0 4px 0', fontSize: '1rem', fontWeight: '700' }}>Mandatory Upload Today</h3>
               <p style={{ margin: 0, fontSize: '0.9rem', lineHeight: '1.4' }}>
-                Today is Thursday. Please ensure the clinic is completely clean and upload clear photos of all areas. These photos will be sent to HR for review.
+                Please ensure the clinic is completely clean and upload clear photos of all areas. These photos will be sent to HR for review.
               </p>
             </div>
           </div>
         ) : (
-          <div style={{ padding: '16px', background: '#f8fafc', color: 'var(--text-muted)', borderRadius: '12px', display: 'flex', alignItems: 'flex-start', gap: '12px', marginBottom: '24px', border: '1px solid var(--border-color)' }}>
+          <div style={{ padding: '16px', background: '#fee2e2', color: '#b91c1c', borderRadius: '12px', display: 'flex', alignItems: 'flex-start', gap: '12px', marginBottom: '24px', border: '1px solid #fca5a5' }}>
             <AlertCircle size={20} style={{ marginTop: '2px' }} />
             <div>
-              <h3 style={{ margin: '0 0 4px 0', fontSize: '1rem', fontWeight: '700' }}>Clinic Cleaning Upload</h3>
+              <h3 style={{ margin: '0 0 4px 0', fontSize: '1rem', fontWeight: '700' }}>Upload Not Allowed Today</h3>
               <p style={{ margin: 0, fontSize: '0.9rem', lineHeight: '1.4' }}>
-                You can upload cleaning photos anytime. However, it is strictly mandatory on Thursdays.
+                You can only upload photos on your assigned mandatory day unless HR updates your schedule.
               </p>
             </div>
           </div>
@@ -181,40 +204,42 @@ const ClinicCleaningTab = ({ userData }) => {
           </div>
         )}
 
-        <div style={{ marginBottom: '24px' }}>
-          <label style={{ display: 'block', fontSize: '0.95rem', fontWeight: '700', color: 'var(--text-main)', marginBottom: '12px' }}>
-            Select Photos to Upload
-          </label>
-          
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginBottom: '16px' }}>
-            {selectedFiles.map((file, idx) => (
-              <div key={idx} style={{ position: 'relative', width: '120px', height: '120px', borderRadius: '12px', overflow: 'hidden', border: '2px solid var(--border-color)' }}>
-                <img src={URL.createObjectURL(file)} alt="Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                <button 
-                  onClick={() => removeFile(idx)}
-                  style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.6)', color: '#fff', border: 'none', borderRadius: '50%', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
-            
-            <label style={{ width: '120px', height: '120px', borderRadius: '12px', border: '2px dashed var(--primary-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', background: 'rgba(168, 206, 58, 0.05)', color: 'var(--primary-color)', transition: 'all 0.2s' }}>
-              <Upload size={24} style={{ marginBottom: '8px' }} />
-              <span style={{ fontSize: '0.8rem', fontWeight: '700' }}>Add Photos</span>
-              <input type="file" multiple accept="image/*" onChange={handleFileSelect} style={{ display: 'none' }} />
+        {isMandatoryDay && (
+          <div style={{ marginBottom: '24px' }}>
+            <label style={{ display: 'block', fontSize: '0.95rem', fontWeight: '700', color: 'var(--text-main)', marginBottom: '12px' }}>
+              Select Photos to Upload
             </label>
-          </div>
+            
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginBottom: '16px' }}>
+              {selectedFiles.map((file, idx) => (
+                <div key={idx} style={{ position: 'relative', width: '120px', height: '120px', borderRadius: '12px', overflow: 'hidden', border: '2px solid var(--border-color)' }}>
+                  <img src={URL.createObjectURL(file)} alt="Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  <button 
+                    onClick={() => removeFile(idx)}
+                    style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(0,0,0,0.6)', color: '#fff', border: 'none', borderRadius: '50%', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+              
+              <label style={{ width: '120px', height: '120px', borderRadius: '12px', border: '2px dashed var(--primary-color)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', background: 'rgba(168, 206, 58, 0.05)', color: 'var(--primary-color)', transition: 'all 0.2s' }}>
+                <Upload size={24} style={{ marginBottom: '8px' }} />
+                <span style={{ fontSize: '0.8rem', fontWeight: '700' }}>Add Photos</span>
+                <input type="file" multiple accept="image/*" onChange={handleFileSelect} style={{ display: 'none' }} />
+              </label>
+            </div>
 
-          <button 
-            onClick={handleUpload} 
-            disabled={uploading || selectedFiles.length === 0}
-            className="btn-primary" 
-            style={{ width: '100%', padding: '14px', fontSize: '1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', opacity: (uploading || selectedFiles.length === 0) ? 0.6 : 1 }}
-          >
-            {uploading ? 'Uploading...' : <><Upload size={18} /> Upload {selectedFiles.length} Photos</>}
-          </button>
-        </div>
+            <button 
+              onClick={handleUpload} 
+              disabled={uploading || selectedFiles.length === 0}
+              className="btn-primary" 
+              style={{ width: '100%', padding: '14px', fontSize: '1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', opacity: (uploading || selectedFiles.length === 0) ? 0.6 : 1 }}
+            >
+              {uploading ? 'Uploading...' : <><Upload size={18} /> Upload {selectedFiles.length} Photos</>}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="glass-panel" style={{ padding: '24px' }}>

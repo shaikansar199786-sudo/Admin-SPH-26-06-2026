@@ -94,28 +94,28 @@ const ConsultationRevenue = () => {
     const unsubPatients = onSnapshot(qPatients, (snap) => {
       const pList = [];
       snap.forEach(d => pList.push({ id: d.id, ...d.data() }));
-      
+
       const qTrans = query(collection(db, 'transactions'), where('type', '==', 'consultation'));
       getDocs(qTrans).then(tSnap => {
         const list = [...pList];
-        
+
         const parseD = (raw) => {
           if (!raw) return null;
           if (raw.toDate) return raw.toDate();
           if (raw.seconds) return new Date(raw.seconds * 1000);
           return new Date(raw);
         };
-        
+
         const existingKeys = new Set(list.map(p => {
-           const d = parseD(p.paymentCollectedAt || p.appointmentDate || p.createdAt);
-           return `${p.id}_${d ? d.toDateString() : ''}`;
+          const d = parseD(p.paymentCollectedAt || p.appointmentDate || p.createdAt);
+          return `${p.id}_${d ? d.toDateString() : ''}`;
         }));
 
         tSnap.forEach(tDoc => {
           const t = tDoc.data();
           const tDate = parseD(t.timestamp);
           const k = `${t.patientId}_${tDate ? tDate.toDateString() : ''}`;
-          
+
           if (!existingKeys.has(k)) {
             list.push({
               id: tDoc.id,
@@ -133,7 +133,7 @@ const ConsultationRevenue = () => {
             existingKeys.add(k);
           }
         });
-        
+
         setPatients(list);
         setLoading(false);
       }).catch(() => {
@@ -501,8 +501,8 @@ const ConsultationRevenue = () => {
                   paginatedPatients.map((patient, index) => {
                     const amount = patient.paymentStatus === 'paid' ? (patient.itemsPaid?.consultation !== undefined ? patient.itemsPaid.consultation : (patient.paymentAmount || 600)) : 0;
                     const method = patient.paymentStatus === 'paid' ? (patient.paymentMethod || "N/A").toUpperCase() : "N/A";
-                    const dateTime = patient.paymentCollectedAt 
-                      ? new Date(patient.paymentCollectedAt).toLocaleString('en-IN') 
+                    const dateTime = patient.paymentCollectedAt
+                      ? new Date(patient.paymentCollectedAt).toLocaleString('en-IN')
                       : (patient.appointmentDate ? formatDateToDisplay(patient.appointmentDate) : "N/A");
 
                     return (

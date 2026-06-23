@@ -46,6 +46,24 @@ const TargetManagement = () => {
     };
   }, []);
 
+  // Auto-sync true revenue to Firebase so Receptionist Dashboard sees the correct amount
+  useEffect(() => {
+    if (Object.keys(targets).length === 0 || branches.length === 0) return;
+    
+    branches.forEach(branch => {
+      const targetData = targets[branch.id];
+      if (targetData && targetData.id) {
+        const consultationRevenue = consultationRevenueData[branch.id] || consultationRevenueData[branch.name] || 0;
+        const pharmacy = pharmacyData[branch.id] || pharmacyData[branch.name] || 0;
+        const totalRevenue = consultationRevenue + pharmacy;
+        
+        if (targetData.reached !== totalRevenue) {
+          updateDoc(doc(db, 'monthly_targets', targetData.id), { reached: totalRevenue }).catch(console.error);
+        }
+      }
+    });
+  }, [targets, consultationRevenueData, pharmacyData, branches]);
+
   const fetchBranches = async () => {
     setLoading(true);
     try {
@@ -182,30 +200,100 @@ const TargetManagement = () => {
 
   const fetchConsultationRevenueData = async (monthKey) => {
     try {
-      const salesRef = collection(db, 'transactions');
-      const snapshot = await getDocs(salesRef);
-      
       const consultationRevenueMap = {};
-      const [year, month] = monthKey.split('-');
-      
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        // Check if transaction is in the selected month and type is consultation
-        if (data.timestamp && (data.type === 'consultation' || data.type === 'consultation_fee')) {
-          const transactionDate = new Date(data.timestamp.seconds * 1000);
-          const transactionMonth = `${transactionDate.getFullYear()}-${String(transactionDate.getMonth() + 1).padStart(2, '0')}`;
-          
-          if (transactionMonth === monthKey) {
-            const branchId = data.branchId || data.branchName || data.branch;
-            if (!consultationRevenueMap[branchId]) {
-              consultationRevenueMap[branchId] = 0;
+
+      const parseDateMonth = (rawDateStr) => {
+        if (!rawDateStr) return null;
+        let d = null;
+        if (rawDateStr.toDate) d = rawDateStr.toDate();
+        else if (rawDateStr.seconds) d = new Date(rawDateStr.seconds * 1000);
+        else if (typeof rawDateStr === 'string') {
+          if (rawDateStr.includes('/')) {
+            const parts = rawDateStr.split('/');
+            if (parts.length === 3) d = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+          } else if (rawDateStr.includes('-') && rawDateStr.split('-')[0].length === 4) {
+            d = new Date(rawDateStr);
+          } else {
+            d = new Date(rawDateStr);
+          }
+        } else {
+          d = new Date(rawDateStr);
+        }
+        if (d && !isNaN(d.getTime())) {
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        }
+        return null;
+      };
+
+      const parseAnyDateObj = (raw) => {
+        if (!raw) return null;
+        if (raw.toDate) return raw.toDate();
+        if (raw.seconds) return new Date(raw.seconds * 1000);
+        if (typeof raw === 'string') {
+            if (raw.includes('/')) {
+                const parts = raw.split('/');
+                if (parts.length === 3) return new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+            } else if (raw.includes('-') && raw.split('-')[0].length === 4) {
+                return new Date(raw);
             }
-            consultationRevenueMap[branchId] += data.amount || 0;
-            console.log('Consultation transaction:', { branchId, amount: data.amount });
+        }
+        const d = new Date(raw);
+        if (!isNaN(d.getTime())) return d;
+        return null;
+      };
+
+      // 1. Fetch Patients
+      const patientsSnap = await getDocs(collection(db, 'patients'));
+      const pList = [];
+      patientsSnap.forEach(d => pList.push({ id: d.id, ...d.data() }));
+
+      // 2. Fetch Transactions (Consultation)
+      const tSnap = await getDocs(query(collection(db, 'transactions'), where('type', '==', 'consultation')));
+      
+      const list = [...pList];
+      const existingKeys = new Set(list.map(p => {
+          const d = parseAnyDateObj(p.paymentCollectedAt || p.appointmentDate || p.createdAt || p.date);
+          return `${p.id}_${d ? d.toDateString() : ''}`;
+      }));
+
+      tSnap.forEach(tDoc => {
+          const t = tDoc.data();
+          const tDate = parseAnyDateObj(t.timestamp);
+          const k = `${t.patientId}_${tDate ? tDate.toDateString() : ''}`;
+
+          if (!existingKeys.has(k)) {
+              list.push({
+                  id: tDoc.id,
+                  branchName: t.branch || t.branchName || 'Unknown',
+                  branchId: t.branchId || '',
+                  paymentCollectedAt: t.timestamp,
+                  paymentStatus: 'paid',
+                  paymentAmount: t.amount,
+                  itemsPaid: { consultation: t.amount }
+              });
+              existingKeys.add(k);
+          }
+      });
+
+      list.forEach(patient => {
+        const isConsultationPayment = patient.paymentStatus === 'paid'
+            ? (!patient.itemsPaid || patient.itemsPaid.consultation > 0 || (patient.itemsPaid.consultation === undefined && patient.itemsPaid.medicine === undefined))
+            : true;
+            
+        if (isConsultationPayment && patient.paymentStatus === 'paid') {
+          const rawDate = patient.paymentCollectedAt || patient.appointmentDate || patient.createdAt || patient.date;
+          if (parseDateMonth(rawDate) === monthKey) {
+            let branchId = patient.branchId;
+            if (!branchId || branchId === 'Unknown') branchId = patient.branchName;
+            if (!branchId || branchId === 'Unknown') branchId = 'Unknown';
+            const amount = Number(patient.itemsPaid?.consultation !== undefined ? patient.itemsPaid.consultation : (patient.paymentAmount || 0));
+            if (!consultationRevenueMap[branchId]) consultationRevenueMap[branchId] = 0;
+            consultationRevenueMap[branchId] += amount;
           }
         }
       });
-      console.log('Fetched consultation revenue data:', consultationRevenueMap);
+
+      console.log('Fetched True consultation revenue data:', consultationRevenueMap);
       setConsultationRevenueData(consultationRevenueMap);
     } catch (error) {
       console.error('Error fetching consultation revenue data:', error);
@@ -214,30 +302,62 @@ const TargetManagement = () => {
 
   const fetchPharmacyData = async (monthKey) => {
     try {
-      const salesRef = collection(db, 'transactions');
-      const snapshot = await getDocs(salesRef);
-      
       const pharmacyMap = {};
-      const [year, month] = monthKey.split('-');
-      
-      snapshot.forEach(doc => {
+
+      const parseDateMonth = (rawDateStr) => {
+        if (!rawDateStr) return null;
+        let d = null;
+        if (rawDateStr.toDate) d = rawDateStr.toDate();
+        else if (rawDateStr.seconds) d = new Date(rawDateStr.seconds * 1000);
+        else if (typeof rawDateStr === 'string') {
+          if (rawDateStr.includes('/')) {
+            const parts = rawDateStr.split('/');
+            if (parts.length === 3) d = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+          } else if (rawDateStr.includes('-') && rawDateStr.split('-')[0].length === 4) {
+            d = new Date(rawDateStr);
+          } else {
+            d = new Date(rawDateStr);
+          }
+        } else {
+          d = new Date(rawDateStr);
+        }
+        if (d && !isNaN(d.getTime())) {
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        }
+        return null;
+      };
+
+      // 1. Pharmacy Transactions
+      const transSnap = await getDocs(collection(db, 'transactions'));
+      transSnap.forEach(doc => {
         const data = doc.data();
-        // Check if transaction is in the selected month and type is medicine
-        if (data.timestamp && (data.type === 'medicine' || data.type === 'pharmacy')) {
-          const transactionDate = new Date(data.timestamp.seconds * 1000);
-          const transactionMonth = `${transactionDate.getFullYear()}-${String(transactionDate.getMonth() + 1).padStart(2, '0')}`;
-          
-          if (transactionMonth === monthKey) {
-            const branchId = data.branchId || data.branchName || data.branch;
-            if (!pharmacyMap[branchId]) {
-              pharmacyMap[branchId] = 0;
-            }
-            pharmacyMap[branchId] += data.amount || 0;
-            console.log('Pharmacy transaction:', { branchId, amount: data.amount });
+        if (data.type !== 'consultation') {
+          if (parseDateMonth(data.timestamp) === monthKey) {
+            let branchId = data.branchId;
+            if (!branchId || branchId === 'Unknown') branchId = data.branchName || data.branch;
+            if (!branchId || branchId === 'Unknown') branchId = 'Unknown';
+            if (!pharmacyMap[branchId]) pharmacyMap[branchId] = 0;
+            pharmacyMap[branchId] += Number(data.amount || 0);
           }
         }
       });
-      console.log('Fetched pharmacy data:', pharmacyMap);
+
+      // 2. Medicine Forms
+      const formsSnap = await getDocs(collection(db, 'medicine_requests'));
+      formsSnap.forEach(doc => {
+        const data = doc.data();
+        if (data.paymentStatus === 'paid') {
+          if (parseDateMonth(data.paymentCollectedAt || data.updatedAt || data.requestedAt) === monthKey) {
+            let branchId = data.branchId;
+            if (!branchId || branchId === 'Unknown') branchId = data.branchName;
+            if (!branchId || branchId === 'Unknown') branchId = 'Unknown';
+            if (!pharmacyMap[branchId]) pharmacyMap[branchId] = 0;
+            pharmacyMap[branchId] += Number(data.paymentAmount || data.amountPaid || 0);
+          }
+        }
+      });
+
+      console.log('Fetched True pharmacy revenue data:', pharmacyMap);
       setPharmacyData(pharmacyMap);
     } catch (error) {
       console.error('Error fetching pharmacy data:', error);
@@ -284,10 +404,11 @@ const TargetManagement = () => {
     
     setSaving(true);
     try {
+      const numericTarget = parseInt(editValue.toString().replace(/\D/g, ''), 10) || 0;
       const targetData = targets[branchId];
       if (targetData && targetData.id) {
         await updateDoc(doc(db, 'monthly_targets', targetData.id), {
-          target: parseInt(editValue),
+          target: numericTarget,
           editedBy: userData?.name || 'Admin',
           editedById: userData?.uid || '',
           editedAt: serverTimestamp()
@@ -299,7 +420,7 @@ const TargetManagement = () => {
           branchId: branchId,
           branchName: branch?.name || '',
           month: selectedMonth,
-          target: parseInt(editValue),
+          target: numericTarget,
           reached: 0,
           setBy: userData?.name || 'Admin',
           setById: userData?.uid || '',
@@ -560,9 +681,9 @@ const TargetManagement = () => {
                 const consultations = consultationData[branch.id] || consultationData[branch.name] || 0;
                 const consultationRevenue = consultationRevenueData[branch.id] || consultationRevenueData[branch.name] || 0;
                 const pharmacy = pharmacyData[branch.id] || pharmacyData[branch.name] || 0;
-                const totalRevenue = consultationRevenue + pharmacy;
                 const target = targetData?.target || 0;
-                const reached = targetData?.reached || 0;
+                const totalRevenue = consultationRevenue + pharmacy;
+                const reached = totalRevenue;
                 const percentage = calculatePercentage(reached, target);
                 
                 return (
@@ -582,7 +703,7 @@ const TargetManagement = () => {
                         {editingTarget === branch.id ? (
                           <div className="edit-input-group">
                             <input
-                              type="number"
+                              type="text"
                               value={editValue}
                               onChange={(e) => setEditValue(e.target.value)}
                               className="edit-input"

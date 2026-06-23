@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { auth, db, storage } from '../../firebase';
 import { signOut } from 'firebase/auth';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { collection, query, where, getDocs, getDoc, addDoc, doc, updateDoc, onSnapshot, serverTimestamp, orderBy, limit, startAfter, deleteDoc } from 'firebase/firestore';
+import { collection, query, where, getDocs, getDoc, addDoc, doc, updateDoc, onSnapshot, serverTimestamp, orderBy, limit, startAfter, deleteDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { generateRegistrationId } from '../../utils/idGenerator';
 import {
   LogOut, Users, Plus, Upload, X, Eye, EyeOff, FileText, CheckCircle2,
@@ -613,7 +613,13 @@ const ReceptionDashboard = () => {
     return Array.from(branchVariations);
   };
 
-  const [activeTab, setActiveTab] = useState('dashboard'); // dashboard, patients, register, requests, billing, followups
+  const [activeTab, setActiveTab] = useState(() => {
+    return localStorage.getItem('receptionActiveTab') || 'dashboard';
+  }); // dashboard, patients, register, requests, billing, followups
+
+  useEffect(() => {
+    localStorage.setItem('receptionActiveTab', activeTab);
+  }, [activeTab]);
   const [billingSubTab, setBillingSubTab] = useState('general'); // general, nutrition
   const [nutritionPlans, setNutritionPlans] = useState([]);
   const [showNutritionEditModal, setShowNutritionEditModal] = useState(false);
@@ -706,19 +712,19 @@ const ReceptionDashboard = () => {
     completedWalkins.forEach(p => {
       if (!matchBranch(p)) return;
       const pDateStr = normalizeDateToYYYYMMDD(p.appointmentDate || p.date || p.createdAt);
-      if (pDateStr === todayStr) {
+      if (pDateStr === todayStr || pDateStr === yesterdayStr) {
         list.push({
           id: p.id,
           source: 'patients',
-          fullName: p.fullName,
-          phone: p.phone || 'N/A',
+          fullName: p.fullName || p.patientName || p.name || 'Unknown Patient',
+          phone: p.phone || p.patientPhone || p.phoneNumber || p.contactNumber || 'N/A',
           email: p.email || '',
           date: pDateStr,
-          timeSlot: p.appointmentTime || 'N/A',
-          doctor: p.doctor || 'N/A',
-          complaint: p.complaint || p.subject || 'N/A',
+          timeSlot: p.appointmentTime || p.timeSlot || 'N/A',
+          doctor: p.doctor || p.doctorName || p.assignDoctor || 'N/A',
+          complaint: p.complaint || p.subject || p.symptoms || 'N/A',
           status: p.status, // 'completed' or 'done'
-          registrationId: p.registrationId || 'N/A',
+          registrationId: p.registrationId || p.regId || p.regID || 'N/A',
           raw: p
         });
       }
@@ -730,19 +736,19 @@ const ReceptionDashboard = () => {
       const statusLower = (appt.status || '').toLowerCase();
       if (statusLower === 'completed' || statusLower === 'done') {
         const apptDateStr = normalizeDateToYYYYMMDD(appt.dateString || appt.date || appt.createdAt);
-        if (apptDateStr === todayStr) {
+        if (apptDateStr === todayStr || apptDateStr === yesterdayStr) {
           list.push({
             id: appt.id,
             source: 'appointments',
-            fullName: appt.patientName,
-            phone: appt.phone || appt.patientPhone || 'N/A',
+            fullName: appt.patientName || appt.fullName || appt.name || 'Unknown Patient',
+            phone: appt.phone || appt.patientPhone || appt.phoneNumber || appt.contactNumber || 'N/A',
             email: appt.email || '',
             date: apptDateStr,
-            timeSlot: appt.timeSlot || 'N/A',
-            doctor: appt.doctorName,
-            complaint: appt.subject || appt.symptoms || 'N/A',
+            timeSlot: appt.timeSlot || appt.appointmentTime || 'N/A',
+            doctor: appt.doctorName || appt.doctor || appt.assignDoctor || 'N/A',
+            complaint: appt.subject || appt.symptoms || appt.complaint || 'N/A',
             status: statusLower,
-            registrationId: 'ONLINE',
+            registrationId: appt.registrationId || appt.regId || appt.regID || 'ONLINE',
             raw: appt
           });
         }
@@ -778,38 +784,17 @@ const ReceptionDashboard = () => {
 
     const unsubscribeTarget = onSnapshot(qTarget, (snapshot) => {
       if (!snapshot.empty) {
-        setMonthlyTarget(snapshot.docs[0].data().target);
+        const data = snapshot.docs[0].data();
+        setMonthlyTarget(data.target);
+        setTargetReached(data.reached || 0);
       } else {
         setMonthlyTarget(null);
+        setTargetReached(0);
       }
-    });
-
-    const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0, 23, 59, 59);
-
-    const transRef = collection(db, 'transactions');
-    const qTrans = query(transRef, where('branchId', '==', userData.branchId));
-
-    const unsubscribeTrans = onSnapshot(qTrans, (snapshot) => {
-      let totalRevenue = 0;
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        if (data.timestamp) {
-          let docDate;
-          if (data.timestamp.toDate) docDate = data.timestamp.toDate();
-          else if (data.timestamp.seconds) docDate = new Date(data.timestamp.seconds * 1000);
-          else docDate = new Date(data.timestamp);
-          if (docDate >= firstDay && docDate <= lastDay) {
-            totalRevenue += Number(data.amount) || 0;
-          }
-        }
-      });
-      setTargetReached(totalRevenue);
     });
 
     return () => {
       unsubscribeTarget();
-      unsubscribeTrans();
     };
   }, [userData?.branchId, userData?.role]);
 
@@ -1396,10 +1381,56 @@ const ReceptionDashboard = () => {
           where('dateString', '==', dateString)
         );
 
-        unsubAppointments = onSnapshot(qAppts, (snapshot) => {
+        const qExtra = query(
+          collection(db, 'extra_slots'),
+          where('doctorId', '==', doctorId),
+          where('dateString', '==', dateString)
+        );
+
+        let latestCounts = {};
+        let latestExtraSlots = [];
+
+        const updateCombinedList = () => {
+          const generatedList = generateSlotsForSelected(patientForm.doctor, docObj, patientForm.branch, patientForm.appointmentDate);
+          const existingDbSlots = Object.keys(latestCounts).filter(t => t && t !== 'null' && t !== 'undefined');
+          const combinedList = [...new Set([...generatedList, ...existingDbSlots, ...latestExtraSlots])];
+          
+          combinedList.sort((a, b) => {
+            const parseToMin = (t) => {
+              const m = t.match(/(\d+):(\d+)\s*(AM|PM)/i);
+              if(!m) return 0;
+              let h = parseInt(m[1], 10), min = parseInt(m[2], 10);
+              if(m[3].toUpperCase()==='PM' && h<12) h+=12;
+              if(m[3].toUpperCase()==='AM' && h===12) h=0;
+              return h*60+min;
+            };
+            return parseToMin(a) - parseToMin(b);
+          });
+
+          const slotsWithAvailability = combinedList.map(time => {
+            const booked = latestCounts[time] || 0;
+            const sessionsLeft = 3 - booked;
+            const isPastSlot = isSelectedDateToday && parseTimeToMinutes(time) <= currentMinutes;
+            const isNoShowBlocked = isSlotBlockedByNoShow(time, dateString, activeNoShows);
+            const isFull = booked >= 3;
+            return {
+              time,
+              bookedCount: booked,
+              sessionsLeft: sessionsLeft > 0 ? sessionsLeft : 0,
+              isAvailable: !isPastSlot && !isNoShowBlocked,
+              isFull: isFull,
+              isBlockedByNoShow: isNoShowBlocked,
+              isExtra: !generatedList.includes(time) && booked === 0
+            };
+          });
+
+          setAvailableSlots(slotsWithAvailability);
+          setFetchingSlots(false);
+        };
+
+        const unsubAppointmentsReal = onSnapshot(qAppts, (snapshot) => {
           const bookings = snapshot.docs.map(doc => doc.data());
           const counts = {};
-
           const targetBranch = normalizeBranchName(patientForm.branch);
 
           bookings.forEach(b => {
@@ -1408,28 +1439,31 @@ const ReceptionDashboard = () => {
               counts[b.timeSlot] = (counts[b.timeSlot] || 0) + 1;
             }
           });
-
-          const generatedList = generateSlotsForSelected(patientForm.doctor, docObj, patientForm.branch, patientForm.appointmentDate);
-          const slotsWithAvailability = generatedList.map(time => {
-            const booked = counts[time] || 0;
-            const sessionsLeft = 3 - booked;
-            const isPastSlot = isSelectedDateToday && parseTimeToMinutes(time) <= currentMinutes;
-            const isNoShowBlocked = isSlotBlockedByNoShow(time, dateString, activeNoShows);
-            return {
-              time,
-              bookedCount: booked,
-              sessionsLeft: sessionsLeft > 0 ? sessionsLeft : 0,
-              isAvailable: booked < 3 && !isPastSlot && !isNoShowBlocked,
-              isBlockedByNoShow: isNoShowBlocked
-            };
-          });
-
-          setAvailableSlots(slotsWithAvailability);
-          setFetchingSlots(false);
+          latestCounts = counts;
+          updateCombinedList();
         }, (error) => {
           console.error("Error setting up slots listener:", error);
           setFetchingSlots(false);
         });
+
+        const unsubExtraReal = onSnapshot(qExtra, (snapshot) => {
+          let slots = [];
+          const targetBranch = normalizeBranchName(patientForm.branch);
+          snapshot.forEach(docSnap => {
+            const data = docSnap.data();
+            const bBranch = normalizeBranchName(data.branchName || data.branchId);
+            if (bBranch === targetBranch && data.slots) {
+              slots = [...slots, ...data.slots];
+            }
+          });
+          latestExtraSlots = slots;
+          updateCombinedList();
+        });
+
+        unsubAppointments = () => {
+          unsubAppointmentsReal();
+          unsubExtraReal();
+        };
 
       } catch (err) {
         console.error("Error fetching no-shows or setting up listener:", err);
@@ -6216,17 +6250,17 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#ffffff99', padding: '16px', borderRadius: '8px', gap: '16px', flexWrap: 'wrap' }}>
                       <div style={{ textAlign: 'center', flex: 1, minWidth: '100px' }}>
                         <div style={{ fontSize: '0.75rem', fontWeight: '700', color: labelColor, textTransform: 'uppercase', marginBottom: '6px' }}>Target</div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: '800', color: valueColor }}>{targetNum}</div>
+                        <div style={{ fontSize: '1.4rem', fontWeight: '800', color: valueColor }}>₹{targetNum.toLocaleString()}</div>
                       </div>
                       <div style={{ width: '1px', height: '40px', backgroundColor: containerBorder }} />
                       <div style={{ textAlign: 'center', flex: 1, minWidth: '100px' }}>
                         <div style={{ fontSize: '0.75rem', fontWeight: '700', color: labelColor, textTransform: 'uppercase', marginBottom: '6px' }}>Reached</div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: '800', color: valueColor }}>{reachedNum}</div>
+                        <div style={{ fontSize: '1.4rem', fontWeight: '800', color: valueColor }}>₹{reachedNum.toLocaleString()}</div>
                       </div>
                       <div style={{ width: '1px', height: '40px', backgroundColor: containerBorder }} />
                       <div style={{ textAlign: 'center', flex: 1, minWidth: '100px' }}>
                         <div style={{ fontSize: '0.75rem', fontWeight: '700', color: labelColor, textTransform: 'uppercase', marginBottom: '6px' }}>Remaining</div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: '800', color: isWarning ? '#dc2626' : valueColor }}>{remaining}</div>
+                        <div style={{ fontSize: '1.4rem', fontWeight: '800', color: isWarning ? '#dc2626' : valueColor }}>₹{remaining.toLocaleString()}</div>
                       </div>
                     </div>
                   </div>
@@ -7464,17 +7498,18 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                             key={idx}
                             onClick={() => slot.isAvailable && setPatientForm({ ...patientForm, appointmentTime: slot.time })}
                             style={{
+                              position: 'relative',
                               padding: '8px 12px',
                               borderRadius: '8px',
                               border: patientForm.appointmentTime === slot.time
                                 ? '1px solid var(--primary-color)'
-                                : `1px solid ${slot.isAvailable ? 'var(--border-color)' : '#f1f5f9'}`,
+                                : `1px solid ${slot.isAvailable ? (slot.isFull ? '#f59e0b' : 'var(--border-color)') : '#f1f5f9'}`,
                               backgroundColor: patientForm.appointmentTime === slot.time
                                 ? 'var(--primary-color)'
-                                : slot.isAvailable ? '#fff' : '#f8fafc',
+                                : slot.isAvailable ? (slot.isFull ? '#fef3c7' : '#fff') : '#f8fafc',
                               color: patientForm.appointmentTime === slot.time
                                 ? '#fff'
-                                : slot.isAvailable ? 'var(--text-main)' : '#cbd5e1',
+                                : slot.isAvailable ? (slot.isFull ? '#d97706' : 'var(--text-main)') : '#cbd5e1',
                               cursor: slot.isAvailable ? 'pointer' : 'not-allowed',
                               display: 'flex',
                               flexDirection: 'column',
@@ -7483,14 +7518,112 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                               transition: 'all 0.2s'
                             }}
                             onMouseEnter={(e) => { if (slot.isAvailable && patientForm.appointmentTime !== slot.time) e.currentTarget.style.borderColor = 'var(--primary-color)' }}
-                            onMouseLeave={(e) => { if (slot.isAvailable && patientForm.appointmentTime !== slot.time) e.currentTarget.style.borderColor = 'var(--border-color)' }}
+                            onMouseLeave={(e) => { if (slot.isAvailable && patientForm.appointmentTime !== slot.time) e.currentTarget.style.borderColor = slot.isFull ? '#f59e0b' : 'var(--border-color)' }}
                           >
                             <span style={{ fontSize: '0.85rem', fontWeight: '600' }}>{slot.time}</span>
-                            <span style={{ fontSize: '0.65rem', marginTop: '2px', opacity: 0.9 }}>
-                              {slot.isAvailable ? `${slot.sessionsLeft} left` : 'Full'}
+                            <span style={{ fontSize: '0.65rem', marginTop: '2px', opacity: 0.9, fontWeight: slot.isFull ? '700' : 'normal' }}>
+                              {slot.isAvailable ? (slot.isFull ? `+${slot.bookedCount - 2} Booked` : `${slot.sessionsLeft} left`) : (slot.isBlockedByNoShow ? 'No Show' : 'Full')}
                             </span>
+                            {slot.isExtra && (
+                               <div 
+                                 onClick={async (e) => {
+                                    e.stopPropagation();
+                                    try {
+                                      const docObj = doctors.find(d => d.name === patientForm.doctor);
+                                      const doctorId = docObj?.id || patientForm.doctor;
+                                      const targetBranch = (patientForm.branch || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+                                      const dateString = patientForm.appointmentDate;
+                                      const qExtra = query(
+                                        collection(db, 'extra_slots'),
+                                        where('doctorId', '==', doctorId),
+                                        where('dateString', '==', dateString)
+                                      );
+                                      const snap = await getDocs(qExtra);
+                                      snap.forEach(d => {
+                                        const dbBranch = (d.data().branchName || d.data().branchId || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+                                        if (dbBranch === targetBranch) {
+                                          updateDoc(d.ref, { slots: arrayRemove(slot.time) });
+                                        }
+                                      });
+                                    } catch(err) { console.error(err); }
+                                 }}
+                                 style={{ position: 'absolute', top: '-6px', right: '-6px', background: '#ef4444', color: '#fff', borderRadius: '50%', width: '16px', height: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', cursor: 'pointer' }}
+                               >
+                                 <X size={10} />
+                               </div>
+                            )}
                           </div>
                         ))}
+                        <div
+                          onClick={async () => {
+                            let lastTime = '08:00 PM';
+                            if (availableSlots.length > 0) {
+                              lastTime = availableSlots[availableSlots.length - 1].time;
+                            }
+                            const match = lastTime.match(/(\d+):(\d+)\s*(AM|PM)/i);
+                            if (match) {
+                              let hours = parseInt(match[1], 10);
+                              const minutes = parseInt(match[2], 10);
+                              const ampm = match[3].toUpperCase();
+                              if (ampm === 'PM' && hours < 12) hours += 12;
+                              if (ampm === 'AM' && hours === 12) hours = 0;
+                              let totalMin = hours * 60 + minutes + 15;
+                              let newH = Math.floor(totalMin / 60) % 24;
+                              let newM = totalMin % 60;
+                              let newAmpm = newH >= 12 ? 'PM' : 'AM';
+                              let displayH = newH > 12 ? newH - 12 : (newH === 0 ? 12 : newH);
+                              const newSlot = `${displayH.toString().padStart(2, '0')}:${newM.toString().padStart(2, '0')} ${newAmpm}`;
+                              
+                              try {
+                                const docObj = doctors.find(d => d.name === patientForm.doctor);
+                                const doctorId = docObj?.id || patientForm.doctor;
+                                const targetBranch = (patientForm.branch || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+                                const dateString = patientForm.appointmentDate;
+                                
+                                const qExtra = query(
+                                  collection(db, 'extra_slots'),
+                                  where('doctorId', '==', doctorId),
+                                  where('dateString', '==', dateString)
+                                );
+                                const snap = await getDocs(qExtra);
+                                let docRefToUpdate = null;
+                                snap.forEach(d => {
+                                  const dbBranch = (d.data().branchName || d.data().branchId || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+                                  if (dbBranch === targetBranch) docRefToUpdate = d.ref;
+                                });
+                                
+                                if (docRefToUpdate) {
+                                   await updateDoc(docRefToUpdate, { slots: arrayUnion(newSlot) });
+                                } else {
+                                   await addDoc(collection(db, 'extra_slots'), {
+                                      doctorId: doctorId,
+                                      branchName: targetBranch,
+                                      dateString: dateString,
+                                      slots: [newSlot]
+                                   });
+                                }
+                              } catch(e) { console.error(e); }
+                            }
+                          }}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: '8px',
+                            border: '1px dashed #0ea5e9',
+                            backgroundColor: '#f0f9ff',
+                            color: '#0ea5e9',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            minWidth: '80px',
+                            transition: 'all 0.2s'
+                          }}
+                          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e0f2fe' }}
+                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#f0f9ff' }}
+                        >
+                          <span style={{ fontSize: '0.85rem', fontWeight: '600' }}>+ Add Slot</span>
+                        </div>
                       </div>
                     )}
                   </div>

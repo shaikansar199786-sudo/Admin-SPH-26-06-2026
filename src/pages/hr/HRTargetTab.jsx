@@ -9,9 +9,7 @@ import {
   Target, Calendar, TrendingUp, Edit, Save, RefreshCw,
   ArrowLeft
 } from 'lucide-react';
-
 const normKey = (k) => (k || '').toString().toLowerCase().trim();
-
 const HRTargetTab = () => {
   const { userData } = useAuth();
   const [branches, setBranches] = useState([]);
@@ -27,7 +25,6 @@ const HRTargetTab = () => {
   const [pharmacyData, setPharmacyData] = useState({});
   const [historyData, setHistoryData] = useState([]);
   const [unsubTargets, setUnsubTargets] = useState(null);
-
   useEffect(() => {
     const today = new Date();
     const monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
@@ -35,14 +32,9 @@ const HRTargetTab = () => {
     fetchBranches();
     const unsub = fetchTargets(monthKey);
     setUnsubTargets(() => unsub);
-    fetchSalesData(monthKey);
-    fetchConsultationData(monthKey);
-    fetchConsultationRevenueData(monthKey);
-    fetchPharmacyData(monthKey);
-    fetchHistoryData();
+    fetchAllData(monthKey);
     return () => { if (unsub) unsub(); };
   }, []);
-
   const fetchBranches = async () => {
     setLoading(true);
     try {
@@ -57,7 +49,6 @@ const HRTargetTab = () => {
     } catch (e) { console.error(e); }
     setLoading(false);
   };
-
   const fetchTargets = (monthKey) => {
     try {
       const q = query(collection(db, 'monthly_targets'), where('month', '==', monthKey));
@@ -68,127 +59,83 @@ const HRTargetTab = () => {
       });
     } catch (e) { console.error(e); }
   };
-
-  const fetchSalesData = async (monthKey) => {
+  const fetchAllData = async (currentMonthKey) => {
     try {
-      const snap = await getDocs(collection(db, 'transactions'));
-      const map = {};
-      snap.forEach(d => {
+      const today = new Date();
+      const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+      const lastMonthKey = `${lastMonth.getFullYear()}-${String(lastMonth.getMonth() + 1).padStart(2, '0')}`;
+
+      // Fetch all transactions once
+      const txSnap = await getDocs(collection(db, 'transactions'));
+      const salesMap = {};
+      const consultRevMap = {};
+      const pharmMap = {};
+      const lastMonthMap = {};
+
+      txSnap.forEach(d => {
         const data = d.data();
         if (data.timestamp) {
           const date = new Date(data.timestamp.seconds * 1000);
           const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-          if (m === monthKey) {
-            const bid = normKey(data.branchId || data.branchName || data.branch);
-            map[bid] = (map[bid] || 0) + (data.amount || 0);
+          const bid = normKey(data.branchId || data.branchName || data.branch);
+          const amt = data.amount || 0;
+
+          if (m === currentMonthKey) {
+            salesMap[bid] = (salesMap[bid] || 0) + amt;
+            if (data.type === 'consultation' || data.type === 'consultation_fee') {
+              consultRevMap[bid] = (consultRevMap[bid] || 0) + amt;
+            }
+            if (data.type === 'medicine' || data.type === 'pharmacy') {
+              pharmMap[bid] = (pharmMap[bid] || 0) + amt;
+            }
+          } else if (m === lastMonthKey) {
+            if (data.type === 'consultation' || data.type === 'consultation_fee' || data.type === 'medicine' || data.type === 'pharmacy') {
+              lastMonthMap[bid] = (lastMonthMap[bid] || 0) + amt;
+            }
           }
         }
       });
-      setSalesData(map);
-    } catch (e) { console.error(e); }
-  };
 
-  const fetchConsultationData = async (monthKey) => {
-    try {
-      const snap = await getDocs(collection(db, 'patients'));
-      const map = {};
-      snap.forEach(d => {
+      setSalesData(salesMap);
+      setConsultationRevenueData(consultRevMap);
+      setPharmacyData(pharmMap);
+
+      // Fetch last month's targets
+      const targetSnap = await getDocs(query(collection(db, 'monthly_targets'), where('month', '==', lastMonthKey)));
+      const list = [];
+      targetSnap.forEach(d => list.push({ id: d.id, ...d.data() }));
+      const updatedList = list.map(item => {
+        const reached = lastMonthMap[normKey(item.branchId)] || lastMonthMap[normKey(item.branchName)] || 0;
+        return { ...item, reached };
+      });
+      setHistoryData(updatedList);
+
+      // Fetch patients for consultation data
+      const patSnap = await getDocs(collection(db, 'patients'));
+      const patMap = {};
+      patSnap.forEach(d => {
         const data = d.data();
         if (data.appointmentDate) {
           const date = new Date(data.appointmentDate);
           const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-          if (m === monthKey) {
+          if (m === currentMonthKey) {
             const bid = normKey(data.branchId || data.branchName);
-            map[bid] = (map[bid] || 0) + 1;
+            patMap[bid] = (patMap[bid] || 0) + 1;
           }
         }
       });
-      setConsultationData(map);
+      setConsultationData(patMap);
+
     } catch (e) { console.error(e); }
   };
-
-  const fetchConsultationRevenueData = async (monthKey) => {
-    try {
-      const snap = await getDocs(collection(db, 'transactions'));
-      const map = {};
-      snap.forEach(d => {
-        const data = d.data();
-        if (data.timestamp && (data.type === 'consultation' || data.type === 'consultation_fee')) {
-          const date = new Date(data.timestamp.seconds * 1000);
-          const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-          if (m === monthKey) {
-            const bid = normKey(data.branchId || data.branchName || data.branch);
-            map[bid] = (map[bid] || 0) + (data.amount || 0);
-          }
-        }
-      });
-      setConsultationRevenueData(map);
-    } catch (e) { console.error(e); }
-  };
-
-  const fetchPharmacyData = async (monthKey) => {
-    try {
-      const snap = await getDocs(collection(db, 'transactions'));
-      const map = {};
-      snap.forEach(d => {
-        const data = d.data();
-        if (data.timestamp && (data.type === 'medicine' || data.type === 'pharmacy')) {
-          const date = new Date(data.timestamp.seconds * 1000);
-          const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-          if (m === monthKey) {
-            const bid = normKey(data.branchId || data.branchName || data.branch);
-            map[bid] = (map[bid] || 0) + (data.amount || 0);
-          }
-        }
-      });
-      setPharmacyData(map);
-    } catch (e) { console.error(e); }
-  };
-
-  const fetchHistoryData = async () => {
-    try {
-      const today = new Date();
-      const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const monthKey = `${lastMonth.getFullYear()}-${String(lastMonth.getMonth() + 1).padStart(2, '0')}`;
-      const snap = await getDocs(query(collection(db, 'monthly_targets'), where('month', '==', monthKey)));
-      const list = [];
-      snap.forEach(d => list.push({ id: d.id, ...d.data() }));
-      
-      const txSnap = await getDocs(collection(db, 'transactions'));
-      const map = {};
-      txSnap.forEach(d => {
-        const data = d.data();
-        if (data.timestamp && (data.type === 'consultation' || data.type === 'consultation_fee' || data.type === 'medicine' || data.type === 'pharmacy')) {
-          const date = new Date(data.timestamp.seconds * 1000);
-          const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-          if (m === monthKey) {
-            const bid = normKey(data.branchId || data.branchName || data.branch);
-            map[bid] = (map[bid] || 0) + (data.amount || 0);
-          }
-        }
-      });
-
-      const updatedList = list.map(item => {
-        const reached = map[normKey(item.branchId)] || map[normKey(item.branchName)] || 0;
-        return { ...item, reached };
-      });
-
-      setHistoryData(updatedList);
-    } catch (e) { console.error(e); }
-  };
-
   const handleMonthChange = (e) => {
     const newMonth = e.target.value;
     setSelectedMonth(newMonth);
     if (unsubTargets) unsubTargets();
     const unsub = fetchTargets(newMonth);
     setUnsubTargets(() => unsub);
-    fetchSalesData(newMonth);
-    fetchConsultationData(newMonth);
-    fetchConsultationRevenueData(newMonth);
-    fetchPharmacyData(newMonth);
+    fetchAllData(newMonth);
   };
-
   const resetToCurrentMonth = () => {
     const today = new Date();
     const monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
@@ -196,12 +143,8 @@ const HRTargetTab = () => {
     if (unsubTargets) unsubTargets();
     const unsub = fetchTargets(monthKey);
     setUnsubTargets(() => unsub);
-    fetchSalesData(monthKey);
-    fetchConsultationData(monthKey);
-    fetchConsultationRevenueData(monthKey);
-    fetchPharmacyData(monthKey);
+    fetchAllData(monthKey);
   };
-
   const handleEditTarget = (branchId, currentTarget) => {
     setEditingTarget(branchId);
     setEditValue(currentTarget.toString());
@@ -211,10 +154,11 @@ const HRTargetTab = () => {
     if (!editingTarget || !editValue) return;
     setSaving(true);
     try {
+      const numericTarget = parseInt(editValue.toString().replace(/\D/g, ''), 10) || 0;
       const targetData = targets[branchId];
       if (targetData && targetData.id) {
         await updateDoc(doc(db, 'monthly_targets', targetData.id), {
-          target: parseInt(editValue),
+          target: numericTarget,
           editedBy: userData?.name || 'HR Manager',
           editedById: userData?.uid || '',
           editedAt: serverTimestamp()
@@ -225,7 +169,7 @@ const HRTargetTab = () => {
           branchId,
           branchName: branch?.name || '',
           month: selectedMonth,
-          target: parseInt(editValue),
+          target: numericTarget,
           reached: 0,
           setBy: userData?.name || 'HR Manager',
           setById: userData?.uid || '',
@@ -240,7 +184,6 @@ const HRTargetTab = () => {
       setSaving(false);
     }
   };
-
   const handleCancelEdit = () => { setEditingTarget(null); setEditValue(''); };
 
   const getMonthName = (key) => {
@@ -339,7 +282,7 @@ const HRTargetTab = () => {
                     {editingTarget === branch.id ? (
                       <div className="edit-input-group">
                         <input
-                          type="number"
+                          type="text"
                           value={editValue}
                           onChange={(e) => setEditValue(e.target.value)}
                           className="edit-input"

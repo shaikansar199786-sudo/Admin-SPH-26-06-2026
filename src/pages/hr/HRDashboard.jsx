@@ -34,7 +34,7 @@ const getTodayISO = () => {
 };
 
 const getDateFromPatient = (p) => {
-  const raw = p.appointmentDate || p.paymentCollectedAt || p.completedAt || p.createdAt;
+  const raw = p.paymentCollectedAt || p.completedAt || p.createdAt || p.appointmentDate || p.dateString || p.date;
   if (!raw) return null;
   if (raw?.toDate) return raw.toDate();
   if (raw?.seconds) return new Date(raw.seconds * 1000);
@@ -54,6 +54,8 @@ const HRDashboard = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [hrSubTab, setHrSubTab] = useState('leaves');
   const [isCollapsed, setIsCollapsed] = useState(() => localStorage.getItem('sidebar-collapsed') === 'true');
+  const [filterDate, setFilterDate] = useState('');
+  const [filterMonth, setFilterMonth] = useState('');
 
   // Dashboard data
   const [staffStats, setStaffStats] = useState({ total: 0, doctors: 0, receptionists: 0, hr: 0 });
@@ -69,7 +71,7 @@ const HRDashboard = () => {
   const [calViewDate, setCalViewDate] = useState(new Date());
   const [selectedCalDate, setSelectedCalDate] = useState(() => {
     const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
   const [selectedAnalyticsBranch, setSelectedAnalyticsBranch] = useState('');
 
@@ -156,9 +158,11 @@ const HRDashboard = () => {
   }, []);
 
   // ── Unified Data Fetching for Dashboard, Calendar, and Today's Appts ────────────────
+  // ── Unified Data Fetching for Dashboard, Calendar, and Today's Appts ────────────────
   useEffect(() => {
     let pats = [];
     let appts = [];
+    let txs = [];
 
     const normD = (raw) => {
       if (!raw) return '';
@@ -166,23 +170,134 @@ const HRDashboard = () => {
       if (raw?.seconds) raw = new Date(raw.seconds * 1000).toISOString();
       if (typeof raw !== 'string') return '';
       if (raw.includes('T')) raw = raw.split('T')[0];
-      if (raw.includes('/')) { 
-        const p = raw.split('/'); 
-        if (p.length === 3 && p[2].length === 4) return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; 
+      if (raw.includes('/')) {
+        const p = raw.split('/');
+        if (p.length === 3 && p[2].length === 4) return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
       }
-      if (raw.includes('-')) { 
-        const p = raw.split('-'); 
+      if (raw.includes('-')) {
+        const p = raw.split('-');
         if (p.length === 3) {
-          if (p[0].length === 4) return `${p[0]}-${p[1].padStart(2,'0')}-${p[2].padStart(2,'0')}`; 
-          return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; 
+          if (p[0].length === 4) return `${p[0]}-${p[1].padStart(2, '0')}-${p[2].padStart(2, '0')}`;
+          return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
         }
       }
       return '';
     };
 
     const processData = () => {
-      // 1. All Patients (for revenue and stats)
-      setAllPatients(pats);
+      const updated = [...pats];
+      const idxMap = new Map(updated.map((p, i) => [p.id, i]));
+      const phoneMap = new Map();
+      updated.forEach((p, i) => {
+        const cleanPhone = String(p.phone || p.phoneNumber || p.contact || '').replace(/\D/g, '').slice(-10);
+        if (cleanPhone) phoneMap.set(cleanPhone, i);
+      });
+
+      // 1. Merge paid appts into patients
+      appts.filter(a => a.paymentStatus === 'paid' || a.status === 'completed' || a.status === 'done').forEach(appt => {
+        const patientId = appt.patientId;
+        if (!patientId || patientId === 'WALKIN_USER') return;
+
+        const cleanApptPhone = String(appt.phone || appt.patientPhone || '').replace(/\D/g, '').slice(-10);
+        let idx = idxMap.get(patientId);
+        if (idx === undefined && cleanApptPhone) idx = phoneMap.get(cleanApptPhone);
+
+        const isApptPaid = appt.paymentStatus === 'paid';
+        if (idx !== undefined) {
+          if (updated[idx].paymentStatus !== 'paid' && isApptPaid) {
+            updated[idx] = {
+              ...updated[idx],
+              paymentStatus: 'paid',
+              paymentAmount: appt.amountPaid || updated[idx].paymentAmount || updated[idx].amountPaid || 0,
+              paymentMethod: appt.paymentMethod || updated[idx].paymentMethod || 'N/A',
+              paymentCollectedAt: appt.paymentCollectedAt || appt.updatedAt || updated[idx].paymentCollectedAt
+            };
+          }
+        } else {
+          updated.push({
+            id: patientId,
+            fullName: appt.patientName || 'N/A',
+            phone: appt.phone || appt.patientPhone || 'N/A',
+            branchId: appt.branchId || '',
+            branchName: appt.branchName || '',
+            doctor: appt.doctorName || '',
+            source: appt.source || 'Online',
+            appointmentDate: appt.dateString || '',
+            paymentStatus: appt.paymentStatus || 'unpaid',
+            status: appt.status || '',
+            paymentAmount: appt.amountPaid || 0,
+            paymentMethod: appt.paymentMethod || 'N/A',
+            paymentCollectedAt: appt.paymentCollectedAt || appt.updatedAt,
+            registrationId: appt.registrationId || ''
+          });
+          idxMap.set(patientId, updated.length - 1);
+        }
+      });
+
+      // 2. Merge consultation transactions
+      txs.forEach(tx => {
+        const pId = tx.patientId;
+        if (!pId) return;
+        let idx = idxMap.get(pId);
+        if (idx !== undefined && updated[idx].paymentStatus !== 'paid') {
+          updated[idx] = {
+            ...updated[idx],
+            paymentStatus: 'paid',
+            paymentAmount: tx.amount || updated[idx].paymentAmount || 0,
+            paymentMethod: tx.method || updated[idx].paymentMethod || 'N/A',
+            paymentCollectedAt: tx.timestamp || updated[idx].paymentCollectedAt
+          };
+        }
+      });
+
+      // 3. Build Rev Records (allPatients)
+      const revRecords = [];
+      const usedApptPatientIds = new Set();
+      appts.filter(a => a.paymentStatus === 'paid' || a.status === 'completed' || a.status === 'done').forEach(appt => {
+        const patientId = appt.patientId;
+        usedApptPatientIds.add(patientId);
+        let p = {};
+        if (patientId && patientId !== 'WALKIN_USER') {
+          let idx = idxMap.get(patientId);
+          if (idx === undefined) {
+             const cleanApptPhone = String(appt.phone || appt.patientPhone || '').replace(/\D/g, '').slice(-10);
+             if (cleanApptPhone) idx = phoneMap.get(cleanApptPhone);
+          }
+          if (idx !== undefined) p = updated[idx];
+        }
+        revRecords.push({
+          ...p,
+          ...appt,
+          id: p.id || appt.patientId || appt.id,
+          patientId: p.id || appt.patientId,
+          appointmentId: appt.id,
+          branchId: appt.branchId || p.branchId,
+          branchName: appt.branchName || p.branchName,
+          paymentCollectedAt: appt.paymentCollectedAt || appt.updatedAt || p.paymentCollectedAt,
+          paymentAmount: appt.amountPaid || p.paymentAmount || p.amountPaid || 0,
+          paymentMethod: appt.paymentMethod || p.paymentMethod || 'N/A',
+          source: appt.source || p.source || 'Walk-in',
+          paymentStatus: appt.paymentStatus === 'paid' ? 'paid' : (p.paymentStatus === 'paid' ? 'paid' : 'unpaid'),
+          status: appt.status || p.status,
+          itemsPaid: p.itemsPaid || appt.itemsPaid,
+          paymentSplitDetails: appt.paymentSplitDetails || p.paymentSplitDetails,
+          registrationId: p.registrationId || p.regId || appt.registrationId || appt.regId || '',
+          fullName: p.fullName || p.patientName || appt.patientName || appt.fullName || 'N/A',
+          phone: p.phone || p.patientPhone || p.phoneNumber || p.contact || appt.phone || appt.patientPhone || 'N/A'
+        });
+        const apptDateStr = appt.paymentCollectedAt ? new Date(appt.paymentCollectedAt).toDateString() : (appt.updatedAt ? new Date(appt.updatedAt).toDateString() : '');
+        if (patientId) usedApptPatientIds.add(`${patientId}_${apptDateStr}`);
+      });
+
+      updated.forEach(p => {
+        const isPaid = p.paymentStatus === 'paid';
+        const isCompleted = p.status === 'completed' || p.status === 'done';
+        if ((isPaid || isCompleted) && !usedApptPatientIds.has(p.id)) {
+          revRecords.push(p);
+        }
+      });
+
+      setAllPatients(revRecords);
       setDashLoading(false);
 
       const today = new Date();
@@ -191,7 +306,7 @@ const HRDashboard = () => {
       const dd = String(today.getDate()).padStart(2, '0');
       const todayISO = `${yyyy}-${mm}-${dd}`;
 
-      // 2. Today's Appointments
+      // 4. Today's Appointments
       const todayResult = [];
       pats.filter(p => normD(p.appointmentDate || p.date || p.createdAt) === todayISO)
         .forEach(p => todayResult.push({
@@ -212,7 +327,7 @@ const HRDashboard = () => {
       todayResult.sort((a, b) => String(a.time).localeCompare(String(b.time)));
       setTodayAppts(todayResult);
 
-      // 3. All Month Appointments (for Calendar)
+      // 5. All Month Appointments (for Calendar)
       const allMonth = [];
       pats.forEach(p => allMonth.push({ date: normD(p.appointmentDate || p.date || p.createdAt), status: p.status || 'waiting', amount: Number(p.paymentAmount || 0), paid: p.paymentStatus === 'paid', name: p.fullName || 'Unknown', branch: p.branchName || '–', doctor: p.doctor || '–', source: 'walk-in', id: p.id }));
       appts.forEach(a => allMonth.push({ date: normD(a.dateString || a.appointmentDate || a.date || a.createdAt), status: a.status || 'booked', amount: Number(a.paymentAmount || a.amount || a.fee || 0), paid: a.paymentStatus === 'paid', name: a.patientName || 'Unknown', branch: a.branchName || '–', doctor: a.doctorName || '–', source: 'online', id: a.id }));
@@ -227,23 +342,48 @@ const HRDashboard = () => {
     const unsubAppts = onSnapshot(query(collection(db, 'appointments')), snap => {
       appts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       processData();
-    }, () => {});
+    }, () => { });
+
+    const unsubTxs = onSnapshot(query(collection(db, 'transactions')), snap => {
+      txs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      processData();
+    }, () => { });
 
     return () => {
       unsubPats();
       unsubAppts();
+      unsubTxs();
     };
   }, []);
 
   // ── Today's Revenue ────────────────────────────────────────────
   const todayRevStats = useMemo(() => {
-    const todayStr = getTodayISO();
+    let targetDateStr = '';
+    let targetMonth = '';
+    let targetYear = '';
+
+    if (filterDate) {
+      targetDateStr = filterDate;
+    } else if (filterMonth) {
+      const parts = filterMonth.split('-');
+      targetYear = parseInt(parts[0], 10);
+      targetMonth = parseInt(parts[1], 10);
+    } else {
+      targetDateStr = getTodayISO();
+    }
+
     const todayPaid = allPatients.filter(p => {
       if (p.paymentStatus !== 'paid') return false;
       const d = getDateFromPatient(p);
       if (!d || isNaN(d.getTime())) return false;
-      const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      return ds === todayStr;
+      
+      if (targetDateStr) {
+        const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        return ds === targetDateStr;
+      } else if (targetMonth && targetYear) {
+        return d.getFullYear() === targetYear && (d.getMonth() + 1) === targetMonth;
+      }
+      return false;
     });
     const total = todayPaid.reduce((s, p) => s + (Number(p.paymentAmount) || 0), 0);
     const cash = todayPaid.filter(p => p.paymentMethod === 'cash').reduce((s, p) => s + (Number(p.paymentAmount) || 0), 0);
@@ -253,7 +393,7 @@ const HRDashboard = () => {
     todayPaid.forEach(p => { const s = p.source || 'Walk-in'; srcMap[s] = (srcMap[s] || 0) + (Number(p.paymentAmount) || 0); });
     const channels = Object.entries(srcMap).sort((a, b) => b[1] - a[1]).slice(0, 4);
     return { total, txCount: todayPaid.length, cash, upi, card, channels };
-  }, [allPatients]);
+  }, [allPatients, filterDate, filterMonth]);
 
   // ── Monthly Stats ──────────────────────────────────────────────
   const monthlyStats = useMemo(() => {
@@ -295,11 +435,11 @@ const HRDashboard = () => {
     let todayRev = 0;
 
     branchAppts.forEach(a => {
-      const isDone = ['done', 'completed'].includes((a.status || '').toLowerCase());
-      const isCancelled = ['cancelled', 'no-show'].includes((a.status || '').toLowerCase());
-      
+      const isDone = ['done', 'completed'].includes(String(a.status || '').toLowerCase());
+      const isCancelled = ['cancelled', 'no-show'].includes(String(a.status || '').toLowerCase());
+
       if (!isDone && !isCancelled) pendingAppts++;
-      
+
       if (a.date === todayStr) {
         todayApptsCount++;
       } else if (a.date > todayStr) {
@@ -500,16 +640,23 @@ const HRDashboard = () => {
 
             {/* ── Today Revenue + Monthly Metrics ───────────── */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '24px' }}>
-              {/* Today's Revenue */}
+              {/* Revenue Card */}
               <div className="glass-panel" style={{ padding: '20px', boxShadow: 'none' }}>
-                <div style={{ fontSize: '11px', fontWeight: '800', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <IndianRupee size={13} /> Today's Revenue
+                <div style={{ fontSize: '11px', fontWeight: '800', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <IndianRupee size={13} /> {filterDate ? 'Daily Revenue' : (filterMonth ? 'Monthly Revenue' : "Today's Revenue")}
+                  </span>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <input type="date" value={filterDate} onChange={e => { setFilterDate(e.target.value); setFilterMonth(''); }} style={{ padding: '4px', borderRadius: '4px', border: '1px solid #e2e8f0', fontSize: '11px', outline: 'none' }} />
+                    <input type="month" value={filterMonth} onChange={e => { setFilterMonth(e.target.value); setFilterDate(''); }} style={{ padding: '4px', borderRadius: '4px', border: '1px solid #e2e8f0', fontSize: '11px', outline: 'none' }} />
+                    {(filterDate || filterMonth) && <button onClick={() => { setFilterDate(''); setFilterMonth(''); }} style={{ padding: '4px 8px', borderRadius: '4px', border: 'none', background: '#f1f5f9', cursor: 'pointer', fontSize: '11px', fontWeight: 'bold' }}>Clear</button>}
+                  </div>
                 </div>
                 <div style={{ fontSize: '30px', fontWeight: '900', color: 'var(--primary-color)', marginBottom: '2px' }}>
                   ₹{todayRevStats.total.toLocaleString('en-IN')}
                 </div>
                 <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '14px' }}>
-                  {todayRevStats.txCount} paid transactions today
+                  {todayRevStats.txCount} paid transactions {filterDate ? 'on selected date' : (filterMonth ? 'in selected month' : 'today')}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
                   {[
@@ -563,47 +710,7 @@ const HRDashboard = () => {
               </div>
             </div>
 
-            {/* ── Quick Action: Branch Analytics Overview ──────── */}
-            <div className="glass-panel" style={{ padding: '20px', marginBottom: '24px', boxShadow: 'none' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px' }}>
-                  <BarChart3 size={18} color="#8b5cf6" />
-                  Quick Action: Branch Analytics Overview
-                </h3>
-                <select
-                  value={selectedAnalyticsBranch}
-                  onChange={(e) => setSelectedAnalyticsBranch(e.target.value)}
-                  style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none', background: '#f8fafc', fontWeight: '600', color: 'var(--text-main)', minWidth: '200px' }}
-                >
-                  <option value="">Select Clinic Branch</option>
-                  {uniqueBranches.map(b => (
-                    <option key={b} value={b}>{b}</option>
-                  ))}
-                </select>
-              </div>
 
-              {selectedAnalyticsBranch ? (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px' }}>
-                  {[
-                    { label: 'Total Appts', val: branchAnalytics.totalAppts, color: '#3b82f6', bg: '#eff6ff' },
-                    { label: 'Pending', val: branchAnalytics.pendingAppts, color: '#f59e0b', bg: '#fffbeb' },
-                    { label: 'Today', val: branchAnalytics.todayApptsCount, color: '#10b981', bg: '#ecfdf5' },
-                    { label: 'Upcoming', val: branchAnalytics.upcomingAppts, color: '#8b5cf6', bg: '#faf5ff' },
-                    { label: 'Total Revenue', val: `₹${branchAnalytics.totalRev.toLocaleString('en-IN')}`, color: '#ec4899', bg: '#fdf2f8' },
-                    { label: 'Today Revenue', val: `₹${branchAnalytics.todayRev.toLocaleString('en-IN')}`, color: '#0ea5e9', bg: '#f0f9ff' },
-                  ].map(({ label, val, color, bg }) => (
-                    <div key={label} style={{ padding: '14px', borderRadius: '12px', backgroundColor: bg, border: `1px solid ${color}40`, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <span style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-muted)' }}>{label}</span>
-                      <span style={{ fontSize: '20px', fontWeight: '900', color }}>{val}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ textAlign: 'center', padding: '20px', color: 'var(--text-muted)', backgroundColor: '#f8fafc', borderRadius: '12px', border: '1px dashed #cbd5e1' }}>
-                  Please select a clinic branch to view analytics.
-                </div>
-              )}
-            </div>
 
             {/* ── Pending Leave Requests ─────────────────────── */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -678,139 +785,7 @@ const HRDashboard = () => {
               </div>
             )}
 
-            {/* ── Appointment Calendar + List ───────────────── */}
-            {(() => {
-              // Build calendar data
-              const yr = calViewDate.getFullYear();
-              const mo = calViewDate.getMonth();
-              const firstDay = new Date(yr, mo, 1).getDay();
-              const daysInMonth = new Date(yr, mo + 1, 0).getDate();
-              const monthStr = `${yr}-${String(mo+1).padStart(2,'0')}`;
-              const todayFull = new Date();
-              const todayISO = `${todayFull.getFullYear()}-${String(todayFull.getMonth()+1).padStart(2,'0')}-${String(todayFull.getDate()).padStart(2,'0')}`;
 
-              // Group appointments by date for this month
-              const dayMap = {};
-              allMonthAppts.filter(a => a.date && a.date.startsWith(monthStr)).forEach(a => {
-                if (!dayMap[a.date]) dayMap[a.date] = { total:0, completed:0, pending:0, cancelled:0, amount:0 };
-                const s = (a.status||'').toLowerCase();
-                if (s==='cancelled') { dayMap[a.date].cancelled++; return; }
-                dayMap[a.date].total++;
-                if (s==='done'||s==='completed') { dayMap[a.date].completed++; dayMap[a.date].amount += a.amount||0; }
-                else dayMap[a.date].pending++;
-              });
-
-              const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-              const cells = [];
-              for (let i=0; i<firstDay; i++) cells.push(null);
-              for (let d=1; d<=daysInMonth; d++) cells.push(d);
-
-              const selectedAppts = allMonthAppts.filter(a => a.date === selectedCalDate && (a.status||'').toLowerCase() !== 'cancelled');
-              const selTotal = selectedAppts.length;
-              const selCompleted = selectedAppts.filter(a => a.status==='done'||a.status==='completed').length;
-              const selPending = selectedAppts.filter(a => a.status!=='done'&&a.status!=='completed').length;
-              const selAmount = selectedAppts.filter(a => a.paid).reduce((s,a) => s+a.amount, 0);
-
-              return (
-                <div style={{ marginBottom: '24px' }}>
-                  {/* Calendar Header */}
-                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
-                    <h3 style={{ margin:0, display:'flex', alignItems:'center', gap:'8px' }}>
-                      <Calendar size={18} color="#3b82f6" />
-                      Appointment Calendar
-                    </h3>
-                    <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
-                      <button onClick={()=>setCalViewDate(new Date(yr,mo-1,1))} style={{ border:'none', background:'#f1f5f9', borderRadius:'6px', width:'28px', height:'28px', cursor:'pointer', fontSize:'14px' }}>‹</button>
-                      <span style={{ fontSize:'13px', fontWeight:'700', color:'var(--text-main)', minWidth:'100px', textAlign:'center' }}>
-                        {calViewDate.toLocaleDateString('en-IN',{month:'long',year:'numeric'})}
-                      </span>
-                      <button onClick={()=>setCalViewDate(new Date(yr,mo+1,1))} style={{ border:'none', background:'#f1f5f9', borderRadius:'6px', width:'28px', height:'28px', cursor:'pointer', fontSize:'14px' }}>›</button>
-                    </div>
-                  </div>
-
-                  {/* Calendar Grid */}
-                  <div className="glass-panel" style={{ padding:'16px', boxShadow:'none', marginBottom:'16px' }}>
-                    <div style={{ display:'grid', gridTemplateColumns:'repeat(7,1fr)', gap:'4px', marginBottom:'8px' }}>
-                      {days.map(d => <div key={d} style={{ textAlign:'center', fontSize:'11px', fontWeight:'700', color:'#94a3b8', padding:'4px 0' }}>{d}</div>)}
-                    </div>
-                    <div style={{ display:'grid', gridTemplateColumns:'repeat(7,1fr)', gap:'4px' }}>
-                      {cells.map((day, idx) => {
-                        if (!day) return <div key={`e${idx}`} />;
-                        const dateKey = `${yr}-${String(mo+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-                        const info = dayMap[dateKey];
-                        const isToday = dateKey === todayISO;
-                        const isSelected = dateKey === selectedCalDate;
-                        const hasDot = info && info.total > 0;
-                        return (
-                          <div
-                            key={dateKey}
-                            onClick={() => setSelectedCalDate(dateKey)}
-                            style={{
-                              borderRadius:'8px', padding:'6px 2px', textAlign:'center', cursor:'pointer',
-                              background: isSelected ? '#3b82f6' : isToday ? '#eff6ff' : info?.total ? '#f0fdf4' : 'transparent',
-                              border: isSelected ? '2px solid #3b82f6' : isToday ? '2px solid #93c5fd' : '2px solid transparent',
-                              transition: 'all 0.15s',
-                              minHeight: '52px', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:'2px'
-                            }}
-                          >
-                            <span style={{ fontSize:'13px', fontWeight: isToday||isSelected?'800':'500', color: isSelected?'#fff': isToday?'#3b82f6':'#1e293b' }}>{day}</span>
-                            {info && info.total > 0 && (
-                              <>
-                                <span style={{ fontSize:'10px', fontWeight:'700', color: isSelected?'#dbeafe':'#16a34a' }}>{info.total} appt</span>
-                                {info.completed > 0 && <span style={{ fontSize:'9px', color: isSelected?'#bbf7d0':'#22c55e' }}>✓{info.completed}</span>}
-                                {info.pending > 0 && <span style={{ fontSize:'9px', color: isSelected?'#fde68a':'#f59e0b' }}>⏳{info.pending}</span>}
-                              </>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Selected Date Summary */}
-                  <div style={{ display:'flex', alignItems:'center', gap:'16px', marginBottom:'12px', flexWrap:'wrap' }}>
-                    <h3 style={{ margin:0, fontSize:'15px', fontWeight:'700', color:'var(--text-main)' }}>
-                      {new Date(selectedCalDate+'T00:00:00').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}
-                    </h3>
-                    <div style={{ display:'flex', gap:'12px', flexWrap:'wrap' }}>
-                      <span style={{ fontSize:'12px', fontWeight:'700', color:'#3b82f6', background:'#eff6ff', padding:'3px 10px', borderRadius:'8px' }}>{selTotal} Total</span>
-                      <span style={{ fontSize:'12px', fontWeight:'700', color:'#10b981', background:'#ecfdf5', padding:'3px 10px', borderRadius:'8px' }}>✓ {selCompleted} Done</span>
-                      <span style={{ fontSize:'12px', fontWeight:'700', color:'#f59e0b', background:'#fef3c7', padding:'3px 10px', borderRadius:'8px' }}>⏳ {selPending} Pending</span>
-                      {selAmount>0 && <span style={{ fontSize:'12px', fontWeight:'700', color:'#8b5cf6', background:'#faf5ff', padding:'3px 10px', borderRadius:'8px' }}>₹{selAmount.toLocaleString('en-IN')}</span>}
-                    </div>
-                  </div>
-
-                  {/* Appointments Table for Selected Date */}
-                  {selectedAppts.length === 0 ? (
-                    <div className="glass-panel" style={{ padding:'20px', textAlign:'center', color:'var(--text-muted)', boxShadow:'none' }}>
-                      No appointments on this date.
-                    </div>
-                  ) : (
-                    <div className="table-container glass-panel" style={{ boxShadow:'none', maxHeight:'320px', overflowY:'auto' }}>
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>Patient</th><th>Branch</th><th>Doctor</th><th>Source</th><th>Status</th><th style={{textAlign:'right'}}>Amount</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {selectedAppts.map(a => (
-                            <tr key={a.id}>
-                              <td style={{fontWeight:600}}>{a.name}</td>
-                              <td style={{fontSize:'12px',color:'var(--text-muted)'}}>{a.branch}</td>
-                              <td style={{fontSize:'12px'}}>{a.doctor}</td>
-                              <td><span style={{fontSize:'11px',fontWeight:700,padding:'2px 8px',borderRadius:'8px',background:a.source==='online'?'#eff6ff':'#f0fdf4',color:a.source==='online'?'#3b82f6':'#16a34a'}}>{a.source==='online'?'Online':'Walk-in'}</span></td>
-                              <td><span style={{fontSize:'11px',fontWeight:700,padding:'2px 8px',borderRadius:'8px',background:(a.status==='done'||a.status==='completed')?'#dcfce7':a.status==='cancelled'?'#fee2e2':'#fef9c3',color:(a.status==='done'||a.status==='completed')?'#15803d':a.status==='cancelled'?'#dc2626':'#854d0e'}}>{a.status}</span></td>
-                              <td style={{textAlign:'right',fontWeight:700,color:a.paid?'#10b981':'#94a3b8'}}>{a.amount>0?`₹${a.amount.toLocaleString('en-IN')}`:'–'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
           </div>
         )}
 
