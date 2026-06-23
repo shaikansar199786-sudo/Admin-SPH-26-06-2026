@@ -10,6 +10,8 @@ import {
   ArrowLeft
 } from 'lucide-react';
 
+const normKey = (k) => (k || '').toString().toLowerCase().trim();
+
 const HRTargetTab = () => {
   const { userData } = useAuth();
   const [branches, setBranches] = useState([]);
@@ -77,7 +79,7 @@ const HRTargetTab = () => {
           const date = new Date(data.timestamp.seconds * 1000);
           const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
           if (m === monthKey) {
-            const bid = data.branchId || data.branchName || data.branch;
+            const bid = normKey(data.branchId || data.branchName || data.branch);
             map[bid] = (map[bid] || 0) + (data.amount || 0);
           }
         }
@@ -96,7 +98,7 @@ const HRTargetTab = () => {
           const date = new Date(data.appointmentDate);
           const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
           if (m === monthKey) {
-            const bid = data.branchId || data.branchName;
+            const bid = normKey(data.branchId || data.branchName);
             map[bid] = (map[bid] || 0) + 1;
           }
         }
@@ -115,7 +117,7 @@ const HRTargetTab = () => {
           const date = new Date(data.timestamp.seconds * 1000);
           const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
           if (m === monthKey) {
-            const bid = data.branchId || data.branchName || data.branch;
+            const bid = normKey(data.branchId || data.branchName || data.branch);
             map[bid] = (map[bid] || 0) + (data.amount || 0);
           }
         }
@@ -134,7 +136,7 @@ const HRTargetTab = () => {
           const date = new Date(data.timestamp.seconds * 1000);
           const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
           if (m === monthKey) {
-            const bid = data.branchId || data.branchName || data.branch;
+            const bid = normKey(data.branchId || data.branchName || data.branch);
             map[bid] = (map[bid] || 0) + (data.amount || 0);
           }
         }
@@ -151,7 +153,27 @@ const HRTargetTab = () => {
       const snap = await getDocs(query(collection(db, 'monthly_targets'), where('month', '==', monthKey)));
       const list = [];
       snap.forEach(d => list.push({ id: d.id, ...d.data() }));
-      setHistoryData(list);
+      
+      const txSnap = await getDocs(collection(db, 'transactions'));
+      const map = {};
+      txSnap.forEach(d => {
+        const data = d.data();
+        if (data.timestamp && (data.type === 'consultation' || data.type === 'consultation_fee' || data.type === 'medicine' || data.type === 'pharmacy')) {
+          const date = new Date(data.timestamp.seconds * 1000);
+          const m = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+          if (m === monthKey) {
+            const bid = normKey(data.branchId || data.branchName || data.branch);
+            map[bid] = (map[bid] || 0) + (data.amount || 0);
+          }
+        }
+      });
+
+      const updatedList = list.map(item => {
+        const reached = map[normKey(item.branchId)] || map[normKey(item.branchName)] || 0;
+        return { ...item, reached };
+      });
+
+      setHistoryData(updatedList);
     } catch (e) { console.error(e); }
   };
 
@@ -290,9 +312,11 @@ const HRTargetTab = () => {
         <div className="targets-grid">
           {branches.map(branch => {
             const targetData = targets[branch.id];
-            const consultations = consultationData[branch.id] || consultationData[branch.name] || 0;
-            const consultationRevenue = consultationRevenueData[branch.id] || consultationRevenueData[branch.name] || 0;
-            const pharmacy = pharmacyData[branch.id] || pharmacyData[branch.name] || 0;
+            const bId = normKey(branch.id);
+            const bName = normKey(branch.name);
+            const consultations = consultationData[bId] || consultationData[bName] || 0;
+            const consultationRevenue = consultationRevenueData[bId] || consultationRevenueData[bName] || 0;
+            const pharmacy = pharmacyData[bId] || pharmacyData[bName] || 0;
             const totalRevenue = consultationRevenue + pharmacy;
             const target = targetData?.target || 0;
             const reached = totalRevenue;

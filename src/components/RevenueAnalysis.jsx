@@ -188,7 +188,10 @@ const RevenueAnalysis = () => {
       }
 
       // Method wise
-      const modName = (method || 'Unknown').toUpperCase();
+      let modName = (method || 'Unknown').toUpperCase();
+      if (modName === 'SPLIT' || modName === 'APP_SPLIT') {
+        modName = 'CASH/UPI';
+      }
       methodMap[modName] = (methodMap[modName] || 0) + amount;
 
       // Type wise
@@ -231,11 +234,44 @@ const RevenueAnalysis = () => {
 
     // Process Transactions
     transactions.forEach(t => {
-      if (t.type === 'consultation') return; 
+      const isCounterSplit = t.paymentId && typeof t.paymentId === 'string' && t.paymentId.includes('SPLIT_COUNTER_');
       
-      const amt = Number(t.amount || 0);
-      const date = t.date || t.createdAt;
-      processRecord(amt, date, t.branchName || t.branchId || 'Main Branch', t.doctorName || t.doctorId, t.source, t.method || t.paymentMethod, t.type || 'Other', t);
+      if (t.type === 'consultation') {
+        if (isCounterSplit) {
+          // If the patient eventually paid the rest via app, they will be in the patients/appointments array.
+          // In that case, the full amount is already counted, so skip this to avoid double counting.
+          const isAlreadyPaid = patients.some(p => p.id === t.patientId) || appointments.some(a => a.id === t.patientId);
+          if (isAlreadyPaid) return;
+        } else {
+          return; 
+        }
+      }
+      
+      let amt = Number(t.amount || 0);
+      let methodToUse = t.method || t.paymentMethod;
+
+      if (t.paymentId && typeof t.paymentId === 'string' && t.paymentId.includes('SPLIT')) {
+         methodToUse = 'CASH/UPI';
+         // If it's an app_split leg, it only has the collected amount recorded in t.amount.
+         // We reconstruct the FULL amount from itemsPaid to show it immediately.
+         if (isCounterSplit && t.itemsPaid) {
+             const consFee = Number(t.itemsPaid.consultation || 0);
+             const medFee = Number(t.itemsPaid.medicine || 0);
+             const dietFee = Number(t.itemsPaid.dietPlan || 0);
+             let otherFeeTotal = 0;
+             if (Array.isArray(t.itemsPaid.otherFees)) {
+                 otherFeeTotal = t.itemsPaid.otherFees.reduce((acc, f) => acc + Number(f.amount || 0), 0);
+             }
+             const totalFee = consFee + medFee + dietFee + otherFeeTotal;
+             
+             if (totalFee > 0) {
+                 amt = totalFee; // Always show the full reconstructed fee
+             }
+         }
+      }
+
+      const date = t.date || t.createdAt || t.timestamp;
+      processRecord(amt, date, t.branchName || t.branchId || 'Main Branch', t.doctorName || t.doctorId, t.source, methodToUse, t.type || 'Other', t);
     });
 
     // Format for charts
@@ -247,8 +283,31 @@ const RevenueAnalysis = () => {
     
     const trendData = Object.values(monthMap).sort((a, b) => a.sortKey - b.sortKey).slice(-6);
     
-    recentTx.sort((a, b) => b.date - a.date);
-    const topRecentTx = recentTx.slice(0, 10);
+    const uniqueTxMap = {};
+    recentTx.forEach(tx => {
+      const dKey = tx.date.toDateString();
+      const pName = (tx.patientName || 'Unknown').trim().toLowerCase();
+      const key = `${pName}-${dKey}`;
+      
+      if (uniqueTxMap[key]) {
+        uniqueTxMap[key].amount += tx.amount;
+        if (uniqueTxMap[key].method !== tx.method) {
+          uniqueTxMap[key].method = 'CASH/UPI';
+        }
+        if (uniqueTxMap[key].type !== tx.type && !uniqueTxMap[key].type.includes(tx.type)) {
+          uniqueTxMap[key].type += `, ${tx.type}`;
+        }
+        // Use the most recent timestamp for sorting
+        if (tx.date > uniqueTxMap[key].date) {
+            uniqueTxMap[key].date = tx.date;
+        }
+      } else {
+        uniqueTxMap[key] = { ...tx };
+      }
+    });
+    const dedupedRecentTx = Object.values(uniqueTxMap);
+    dedupedRecentTx.sort((a, b) => b.date - a.date);
+    const topRecentTx = dedupedRecentTx.slice(0, 10);
 
     const growthPercent = lastMonthRevenue > 0 
       ? ((thisMonthRevenue - lastMonthRevenue) / lastMonthRevenue) * 100 

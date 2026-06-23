@@ -89,13 +89,57 @@ const ConsultationRevenue = () => {
       setBranches(list);
     });
 
-    // 2. Fetch all patients
+    // 2. Fetch all patients & transactions
     const qPatients = query(collection(db, 'patients'));
     const unsubPatients = onSnapshot(qPatients, (snap) => {
-      const list = [];
-      snap.forEach(d => list.push({ id: d.id, ...d.data() }));
-      setPatients(list);
-      setLoading(false);
+      const pList = [];
+      snap.forEach(d => pList.push({ id: d.id, ...d.data() }));
+      
+      const qTrans = query(collection(db, 'transactions'), where('type', '==', 'consultation'));
+      getDocs(qTrans).then(tSnap => {
+        const list = [...pList];
+        
+        const parseD = (raw) => {
+          if (!raw) return null;
+          if (raw.toDate) return raw.toDate();
+          if (raw.seconds) return new Date(raw.seconds * 1000);
+          return new Date(raw);
+        };
+        
+        const existingKeys = new Set(list.map(p => {
+           const d = parseD(p.paymentCollectedAt || p.appointmentDate || p.createdAt);
+           return `${p.id}_${d ? d.toDateString() : ''}`;
+        }));
+
+        tSnap.forEach(tDoc => {
+          const t = tDoc.data();
+          const tDate = parseD(t.timestamp);
+          const k = `${t.patientId}_${tDate ? tDate.toDateString() : ''}`;
+          
+          if (!existingKeys.has(k)) {
+            list.push({
+              id: tDoc.id,
+              fullName: t.patientName || 'Unknown',
+              phone: t.phone || 'N/A',
+              branchName: t.branch || 'Unknown',
+              paymentCollectedAt: t.timestamp,
+              paymentStatus: 'paid',
+              paymentMethod: t.method,
+              paymentAmount: t.amount,
+              itemsPaid: { consultation: t.amount },
+              isFromTransaction: true,
+              patientId: t.patientId
+            });
+            existingKeys.add(k);
+          }
+        });
+        
+        setPatients(list);
+        setLoading(false);
+      }).catch(() => {
+        setPatients(pList);
+        setLoading(false);
+      });
     });
 
     return () => {
@@ -126,22 +170,25 @@ const ConsultationRevenue = () => {
       // 1. Search term match (Name or Phone)
       const matchesSearch = !revenueSearch.trim() ||
         (patient.fullName && patient.fullName.toLowerCase().includes(revenueSearch.toLowerCase())) ||
-        (patient.phone && patient.phone.includes(revenueSearch.trim()));
+        (patient.phone && String(patient.phone).includes(revenueSearch.trim()));
 
       // 2. Branch match
       const selectedBranchName = branches.find(b => b.id === revenueBranchId)?.name;
+      const norm = (str) => (str || '').toString().trim().toLowerCase();
       const matchesBranch = revenueBranchId === 'all' ||
         patient.branchId === revenueBranchId ||
-        (patient.branchName && patient.branchName === selectedBranchName);
+        (patient.branchName && norm(patient.branchName) === norm(selectedBranchName));
 
       // 3. Date / Month match
       let matchesDateRange = true;
-      let rawDateStr = patient.paymentCollectedAt || patient.appointmentDate;
+      let rawDateStr = patient.paymentCollectedAt || patient.appointmentDate || patient.completedAt || patient.createdAt || patient.date;
 
       if (rawDateStr) {
         let d = null;
         if (rawDateStr?.toDate) {
           d = rawDateStr.toDate();
+        } else if (rawDateStr?.seconds) {
+          d = new Date(rawDateStr.seconds * 1000);
         } else if (typeof rawDateStr === 'string') {
           if (rawDateStr.includes('/')) {
             d = parseGBDateToDateObj(rawDateStr);

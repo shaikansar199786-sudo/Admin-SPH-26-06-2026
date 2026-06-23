@@ -25,6 +25,7 @@ import AmountChangeRequests from './AmountChangeRequests';
 import GlobalAppointmentsSummary from '../../components/GlobalAppointmentsSummary';
 import HREmployeeReports from './HREmployeeReports';
 import HRClinicCleaningView from './HRClinicCleaningView';
+import ManageBranches from './ManageBranches';
 
 // ── helpers ────────────────────────────────────────────────────────
 const getTodayISO = () => {
@@ -70,6 +71,7 @@ const HRDashboard = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
   });
+  const [selectedAnalyticsBranch, setSelectedAnalyticsBranch] = useState('');
 
   function toggleSidebar() {
     const v = !isCollapsed;
@@ -164,8 +166,17 @@ const HRDashboard = () => {
       if (raw?.seconds) raw = new Date(raw.seconds * 1000).toISOString();
       if (typeof raw !== 'string') return '';
       if (raw.includes('T')) raw = raw.split('T')[0];
-      if (raw.includes('/')) { const p = raw.split('/'); if (p.length === 3 && p[2].length === 4) return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; }
-      if (raw.includes('-')) { const p = raw.split('-'); if (p.length === 3 && p[0].length === 4) return raw; if (p.length === 3) return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; }
+      if (raw.includes('/')) { 
+        const p = raw.split('/'); 
+        if (p.length === 3 && p[2].length === 4) return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; 
+      }
+      if (raw.includes('-')) { 
+        const p = raw.split('-'); 
+        if (p.length === 3) {
+          if (p[0].length === 4) return `${p[0]}-${p[1].padStart(2,'0')}-${p[2].padStart(2,'0')}`; 
+          return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; 
+        }
+      }
       return '';
     };
 
@@ -260,6 +271,52 @@ const HRDashboard = () => {
     return { consultations: monthPat.length, revenue: rev, discounts: discounted.length, totalDiscount: totalDisc };
   }, [allPatients]);
 
+  // ── Branch Analytics Overview ──────────────────────────────────
+  const uniqueBranches = useMemo(() => {
+    const bSet = new Set();
+    allMonthAppts.forEach(a => {
+      if (a.branch && a.branch !== '–') {
+        bSet.add(a.branch);
+      }
+    });
+    return Array.from(bSet).sort();
+  }, [allMonthAppts]);
+
+  const branchAnalytics = useMemo(() => {
+    if (!selectedAnalyticsBranch) return null;
+    const branchAppts = allMonthAppts.filter(a => a.branch === selectedAnalyticsBranch);
+    const todayStr = getTodayISO();
+
+    let totalAppts = branchAppts.length;
+    let pendingAppts = 0;
+    let todayApptsCount = 0;
+    let upcomingAppts = 0;
+    let totalRev = 0;
+    let todayRev = 0;
+
+    branchAppts.forEach(a => {
+      const isDone = ['done', 'completed'].includes((a.status || '').toLowerCase());
+      const isCancelled = ['cancelled', 'no-show'].includes((a.status || '').toLowerCase());
+      
+      if (!isDone && !isCancelled) pendingAppts++;
+      
+      if (a.date === todayStr) {
+        todayApptsCount++;
+      } else if (a.date > todayStr) {
+        if (!isCancelled && !isDone) upcomingAppts++;
+      }
+
+      if (a.paid) {
+        totalRev += (Number(a.amount) || 0);
+        if (a.date === todayStr) {
+          todayRev += (Number(a.amount) || 0);
+        }
+      }
+    });
+
+    return { totalAppts, pendingAppts, todayApptsCount, upcomingAppts, totalRev, todayRev };
+  }, [allMonthAppts, selectedAnalyticsBranch]);
+
   // ── Leave approve/reject ──────────────────────────────────────
   const handleLeaveStatus = async (leaveId, status, userId) => {
     try {
@@ -289,6 +346,7 @@ const HRDashboard = () => {
     { id: 'staff', icon: UserPlus, label: 'Add Staff' },
     { id: 'timings', icon: Clock, label: 'Doctor Timings' },
     { id: 'reports', icon: FileText, label: 'Employee Reports' },
+    { id: 'branches', icon: Briefcase, label: 'Manage Branches' },
     { id: 'cleaning', icon: ImageIcon, label: 'Cleaning Photos' },
   ];
 
@@ -503,6 +561,48 @@ const HRDashboard = () => {
                   ))}
                 </div>
               </div>
+            </div>
+
+            {/* ── Quick Action: Branch Analytics Overview ──────── */}
+            <div className="glass-panel" style={{ padding: '20px', marginBottom: '24px', boxShadow: 'none' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px' }}>
+                  <BarChart3 size={18} color="#8b5cf6" />
+                  Quick Action: Branch Analytics Overview
+                </h3>
+                <select
+                  value={selectedAnalyticsBranch}
+                  onChange={(e) => setSelectedAnalyticsBranch(e.target.value)}
+                  style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none', background: '#f8fafc', fontWeight: '600', color: 'var(--text-main)', minWidth: '200px' }}
+                >
+                  <option value="">Select Clinic Branch</option>
+                  {uniqueBranches.map(b => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedAnalyticsBranch ? (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px' }}>
+                  {[
+                    { label: 'Total Appts', val: branchAnalytics.totalAppts, color: '#3b82f6', bg: '#eff6ff' },
+                    { label: 'Pending', val: branchAnalytics.pendingAppts, color: '#f59e0b', bg: '#fffbeb' },
+                    { label: 'Today', val: branchAnalytics.todayApptsCount, color: '#10b981', bg: '#ecfdf5' },
+                    { label: 'Upcoming', val: branchAnalytics.upcomingAppts, color: '#8b5cf6', bg: '#faf5ff' },
+                    { label: 'Total Revenue', val: `₹${branchAnalytics.totalRev.toLocaleString('en-IN')}`, color: '#ec4899', bg: '#fdf2f8' },
+                    { label: 'Today Revenue', val: `₹${branchAnalytics.todayRev.toLocaleString('en-IN')}`, color: '#0ea5e9', bg: '#f0f9ff' },
+                  ].map(({ label, val, color, bg }) => (
+                    <div key={label} style={{ padding: '14px', borderRadius: '12px', backgroundColor: bg, border: `1px solid ${color}40`, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-muted)' }}>{label}</span>
+                      <span style={{ fontSize: '20px', fontWeight: '900', color }}>{val}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ textAlign: 'center', padding: '20px', color: 'var(--text-muted)', backgroundColor: '#f8fafc', borderRadius: '12px', border: '1px dashed #cbd5e1' }}>
+                  Please select a clinic branch to view analytics.
+                </div>
+              )}
             </div>
 
             {/* ── Pending Leave Requests ─────────────────────── */}
@@ -775,6 +875,9 @@ const HRDashboard = () => {
 
         {/* ════════════════ CLINIC CLEANING PHOTOS TAB ════════════════ */}
         {activeTab === 'cleaning' && <HRClinicCleaningView />}
+
+        {/* ════════════════ MANAGE BRANCHES TAB ════════════════ */}
+        {activeTab === 'branches' && <ManageBranches />}
 
       </main>
     </div>

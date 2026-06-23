@@ -706,7 +706,7 @@ const ReceptionDashboard = () => {
     completedWalkins.forEach(p => {
       if (!matchBranch(p)) return;
       const pDateStr = normalizeDateToYYYYMMDD(p.appointmentDate || p.date || p.createdAt);
-      if (pDateStr === todayStr || pDateStr === yesterdayStr) {
+      if (pDateStr === todayStr) {
         list.push({
           id: p.id,
           source: 'patients',
@@ -730,7 +730,7 @@ const ReceptionDashboard = () => {
       const statusLower = (appt.status || '').toLowerCase();
       if (statusLower === 'completed' || statusLower === 'done') {
         const apptDateStr = normalizeDateToYYYYMMDD(appt.dateString || appt.date || appt.createdAt);
-        if (apptDateStr === todayStr || apptDateStr === yesterdayStr) {
+        if (apptDateStr === todayStr) {
           list.push({
             id: appt.id,
             source: 'appointments',
@@ -775,7 +775,7 @@ const ReceptionDashboard = () => {
     const monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
     const targetsRef = collection(db, 'monthly_targets');
     const qTarget = query(targetsRef, where('month', '==', monthKey), where('branchId', '==', userData.branchId));
-    
+
     const unsubscribeTarget = onSnapshot(qTarget, (snapshot) => {
       if (!snapshot.empty) {
         setMonthlyTarget(snapshot.docs[0].data().target);
@@ -786,10 +786,10 @@ const ReceptionDashboard = () => {
 
     const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
     const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0, 23, 59, 59);
-    
+
     const transRef = collection(db, 'transactions');
     const qTrans = query(transRef, where('branchId', '==', userData.branchId));
-    
+
     const unsubscribeTrans = onSnapshot(qTrans, (snapshot) => {
       let totalRevenue = 0;
       snapshot.forEach(doc => {
@@ -1143,6 +1143,24 @@ const ReceptionDashboard = () => {
     }
   };
 
+  const unshareGlobalMediaWeb = async (type, targetId) => {
+    if (!selectedPatientFile?.phone) return;
+    const cleanPhone = selectedPatientFile.phone.replace(/\D/g, '').slice(-10);
+    try {
+      const q = query(
+        collection(db, 'shared_media'),
+        where('patientPhone', '==', cleanPhone),
+        where(type === 'folder' ? 'folderId' : 'itemId', '==', targetId)
+      );
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        await deleteDoc(doc(db, 'shared_media', d.id));
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   const handleDeletePatientItemWeb = async (item, isGlobalShared) => {
     if (isGlobalShared) {
       if (!window.confirm("Unshare this video from the patient?")) return;
@@ -1325,7 +1343,7 @@ const ReceptionDashboard = () => {
       setAvailableSlots([]);
       return;
     }
-    
+
     setFetchingSlots(true);
     let unsubAppointments = null;
 
@@ -1381,7 +1399,7 @@ const ReceptionDashboard = () => {
         unsubAppointments = onSnapshot(qAppts, (snapshot) => {
           const bookings = snapshot.docs.map(doc => doc.data());
           const counts = {};
-          
+
           const targetBranch = normalizeBranchName(patientForm.branch);
 
           bookings.forEach(b => {
@@ -1872,10 +1890,10 @@ const ReceptionDashboard = () => {
       let total = (includeConsultation ? Number(consultationFee || 0) : 0) +
         (includeMedicine ? Number(medicineFee || 0) : 0) +
         (includeDiet ? Number(dietFee || 0) : 0);
-      
+
       const prevPending = Number(selectedBill?.pendingAmount || 0);
       total += prevPending;
-      
+
       const plAmount = Number(payLaterAmount || 0);
       total = Math.max(0, total - plAmount);
 
@@ -3254,7 +3272,7 @@ const ReceptionDashboard = () => {
         alert(`Cannot book: Dr. ${patientForm.doctor} is marked as NO SHOW (unavailable) for this time period.`);
         return;
       }
-      
+
       // Also verify the slot is not fully booked (like in the app)
       const qCheck = query(
         collection(db, 'appointments'),
@@ -6026,9 +6044,7 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
           // Apply Date Filters
           const dateFilteredList = unifiedList.filter(item => {
             if (dateFilter === 'today') {
-              const yesterdayObj = new Date(localToday.getTime() - 24 * 60 * 60 * 1000);
-              const yesterdayStr = `${yesterdayObj.getFullYear()}-${String(yesterdayObj.getMonth() + 1).padStart(2, '0')}-${String(yesterdayObj.getDate()).padStart(2, '0')}`;
-              return item.date === todayStr || item.date === yesterdayStr;
+              return item.date === todayStr;
             } else if (dateFilter === 'tomorrow') {
               return item.date === tomorrowStr;
             } else if (dateFilter === 'upcoming') {
@@ -6072,15 +6088,15 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
           // Apply Status Filters
           const finalFilteredList = dateFilteredList.filter(item => {
             if (statusFilter === 'upcoming') return ['booked', 'waiting', 'in-consultation'].includes(item.status);
-            if (statusFilter === 'awaiting-payment') return item.status === 'completed' && item.status !== 'done';
-            if (statusFilter === 'completed') return item.status === 'done';
+            if (statusFilter === 'awaiting-payment') return item.status === 'completed' && item.raw?.paymentStatus !== 'paid';
+            if (statusFilter === 'completed') return (item.status === 'completed' || item.status === 'done') && item.raw?.paymentStatus === 'paid';
             return true;
           });
 
           // Status-specific counts under the selected date scope
           const upcomingCount = dateFilteredList.filter(item => ['booked', 'waiting', 'in-consultation'].includes(item.status)).length;
-          const awaitingPaymentCount = dateFilteredList.filter(item => item.status === 'completed' && item.status !== 'done').length;
-          const completedCount = dateFilteredList.filter(item => item.status === 'done').length;
+          const awaitingPaymentCount = dateFilteredList.filter(item => item.status === 'completed' && item.raw?.paymentStatus !== 'paid').length;
+          const completedCount = dateFilteredList.filter(item => item.status === 'completed' || item.status === 'done').length;
 
           return (
             <div className="fade-in">
@@ -6165,7 +6181,7 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                 const reachedNum = Number(targetReached) || 0;
                 const remaining = Math.max(targetNum - reachedNum, 0);
                 const isReached = reachedNum >= targetNum;
-                
+
                 const today = new Date();
                 const nextWeek = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
                 const isLastWeek = nextWeek.getMonth() !== today.getMonth();
@@ -6196,7 +6212,7 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                         </div>
                       )}
                     </div>
-                    
+
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#ffffff99', padding: '16px', borderRadius: '8px', gap: '16px', flexWrap: 'wrap' }}>
                       <div style={{ textAlign: 'center', flex: 1, minWidth: '100px' }}>
                         <div style={{ fontSize: '0.75rem', fontWeight: '700', color: labelColor, textTransform: 'uppercase', marginBottom: '6px' }}>Target</div>
@@ -7290,7 +7306,7 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                               if (docObj.branches && Array.isArray(docObj.branches)) docObj.branches.forEach(b => { if (b) docBranches.push(b) });
                               if (docObj.branchName) docBranches.push(docObj.branchName);
                               if (docObj.branchId) docBranches.push(docObj.branchId);
-                              
+
                               const isAtBranch = docBranches.some(b => normalizeBranch(b) === normalizeBranch(val));
                               if (!isAtBranch) updatedDoctor = '';
                               else if (patientForm.appointmentDate) {
@@ -7356,7 +7372,7 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                       />
                     </div>
                   </div>
-                  
+
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--text-main)', marginBottom: '4px', display: 'block' }}>Appointment Date</label>
                     <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '0 12px', height: '42px', backgroundColor: '#fff' }}>
@@ -7420,7 +7436,7 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                           if (d.branchId) docBranches.push(d.branchId);
                           const isAtBranch = docBranches.some(b => normalizeBranch(b) === normalizeBranch(patientForm.branch));
                           if (!isAtBranch) return false;
-                          
+
                           if (patientForm.appointmentDate) {
                             const slots = generateSlotsForSelected(d.name, d, patientForm.branch, patientForm.appointmentDate);
                             return slots.length > 0;
@@ -9283,7 +9299,7 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                     {/* Itemized Medicines Row */}
                     <div style={{ marginTop: '12px', padding: '12px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0', marginBottom: '12px' }}>
                       <div style={{ fontSize: '14px', fontWeight: '700', color: 'var(--text-main)', marginBottom: '8px' }}>Medicines Details</div>
-                      
+
                       <div style={{ marginBottom: '12px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                         <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Duration for all:</span>
                         <select
@@ -11196,49 +11212,98 @@ For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                     {globalFolders.map(folder => {
                       const folderItems = mediaItems.filter(item => item.folderId === folder.id);
+                      const isFolderShared = patientSharedItems.some(si => si.type === 'folder' && si.folderId === folder.id);
+
                       return (
-                        <div key={folder.id} style={{ border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px', background: 'rgba(255,255,255,0.01)' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div key={folder.id} style={{ border: '1px solid var(--border-color)', borderRadius: '10px', background: 'rgba(255,255,255,0.01)', overflow: 'hidden' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 14px', backgroundColor: 'rgba(0,0,0,0.02)' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1 }}>
                               <Folder size={18} color="var(--primary-color)" />
                               <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>{folder.name}</strong>
                             </div>
                             <button
                               type="button"
-                              className="btn-primary"
-                              onClick={() => handleShareGlobalMediaWeb('folder', folder.id)}
+                              className={isFolderShared ? "btn-secondary" : "btn-primary"}
+                              onClick={() => {
+                                if (isFolderShared) {
+                                  unshareGlobalMediaWeb('folder', folder.id);
+                                } else {
+                                  handleShareGlobalMediaWeb('folder', folder.id);
+                                }
+                              }}
                               style={{ padding: '4px 10px', fontSize: '11px', fontWeight: '600', cursor: 'pointer', margin: 0 }}
                             >
-                              Share Folder
+                              {isFolderShared ? 'Unshare Folder' : 'Share Folder'}
                             </button>
                           </div>
 
-                          {folderItems.length > 0 && (
-                            <div style={{ marginTop: '10px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                              <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>Files inside folder:</span>
-                              {folderItems.map(item => (
-                                <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingLeft: '8px' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    {item.type === 'video' ? <Video size={14} color="var(--primary-color)" /> : <ImageIcon size={14} color="var(--secondary-color)" />}
-                                    <span style={{ fontSize: '12px', color: 'var(--text-main)' }}>
-                                      {item.title}
-                                    </span>
+                          <div style={{ padding: '12px', borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', flexDirection: 'column', gap: '8px', backgroundColor: '#fff' }}>
+                            {folderItems.length === 0 ? (
+                              <div style={{ fontSize: '12px', color: 'var(--text-muted)', textAlign: 'center' }}>No files inside this folder.</div>
+                            ) : (
+                              folderItems.map(item => {
+                                const isItemShared = patientSharedItems.some(si => si.type === 'item' && si.itemId === item.id);
+                                return (
+                                  <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingLeft: '8px', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                      {item.type === 'video' ? <Video size={14} color="var(--primary-color)" /> : <ImageIcon size={14} color="var(--secondary-color)" />}
+                                      <span style={{ fontSize: '12px', color: 'var(--text-main)' }}>
+                                        {item.title}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className={isItemShared ? "btn-secondary" : "btn-primary"}
+                                      onClick={() => {
+                                        if (isItemShared) {
+                                          unshareGlobalMediaWeb('item', item.id);
+                                        } else {
+                                          handleShareGlobalMediaWeb('item', item.id);
+                                        }
+                                      }}
+                                      style={{ padding: '2px 8px', fontSize: '10px', cursor: 'pointer', margin: 0 }}
+                                    >
+                                      {isItemShared ? 'Unshare File' : 'Share File'}
+                                    </button>
                                   </div>
-                                  <button
-                                    type="button"
-                                    className="btn-secondary"
-                                    onClick={() => handleShareGlobalMediaWeb('item', item.id)}
-                                    style={{ padding: '2px 8px', fontSize: '10px', cursor: 'pointer', margin: 0 }}
-                                  >
-                                    Share File
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                                );
+                              })
+                            )}
+                          </div>
                         </div>
                       );
                     })}
+
+                    {mediaItems.filter(item => !mediaFolders.find(f => f.id === item.folderId && !f.patientPhone)).length > 0 && (
+                      <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 700 }}>UNFOLDERED MEDIA:</span>
+                        {mediaItems.filter(item => !mediaFolders.find(f => f.id === item.folderId && !f.patientPhone)).map((item) => {
+                          const isShared = patientSharedItems.some(si => si.type === 'item' && si.itemId === item.id);
+                          return (
+                            <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                {item.type === 'video' ? <Video size={14} color="var(--primary-color)" /> : <ImageIcon size={14} color="var(--secondary-color)" />}
+                                <span style={{ fontSize: '12px', color: 'var(--text-main)' }}>{item.title}</span>
+                              </div>
+                              <button
+                                type="button"
+                                className={isShared ? "btn-secondary" : "btn-primary"}
+                                onClick={() => {
+                                  if (isShared) {
+                                    unshareGlobalMediaWeb('item', item.id);
+                                  } else {
+                                    handleShareGlobalMediaWeb('item', item.id);
+                                  }
+                                }}
+                                style={{ padding: '2px 8px', fontSize: '10px', cursor: 'pointer', margin: 0 }}
+                              >
+                                {isShared ? 'Unshare File' : 'Share File'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })()}

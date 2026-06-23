@@ -1126,7 +1126,7 @@ const SuperAdminDashboard = () => {
 
     // 3. Date / Month match
     let matchesDateRange = true;
-    let rawDateStr = patient.paymentCollectedAt || patient.appointmentDate;
+    let rawDateStr = patient.paymentCollectedAt || patient.appointmentDate || patient.completedAt || patient.createdAt || patient.date;
 
     if (rawDateStr) {
       let d = parseAnyDateObj(rawDateStr);
@@ -1660,8 +1660,30 @@ const SuperAdminDashboard = () => {
       const name = patient.fullName || patient.patientName || "N/A";
       const phone = patient.phone || patient.patientPhone || patient.phoneNumber || patient.contactNumber || patient.contact || "N/A";
       const branch = patient.branchName || "Main Branch";
-      const amount = patient.paymentStatus === 'paid' ? getPatientTotalPaid(patient) : 0;
-      const method = patient.paymentStatus === 'paid' ? (patient.paymentMethod || "N/A").toUpperCase() : "N/A";
+      let amount = 0;
+      let method = "N/A";
+      if (patient.paymentStatus === 'paid') {
+        const m = (patient.paymentMethod || '').toLowerCase();
+        if (m === 'split' || m === 'app_split') {
+          method = 'CASH/UPI';
+          if (patient.paymentSplitDetails) {
+            amount = Number(patient.paymentSplitDetails.cash || 0) + Number(patient.paymentSplitDetails.upi || 0);
+          } else if (patient.itemsPaid) {
+            const cons = Number(patient.itemsPaid.consultation || 0);
+            const med = Number(patient.itemsPaid.medicine || 0);
+            const diet = Number(patient.itemsPaid.dietPlan || 0);
+            let other = 0;
+            if (Array.isArray(patient.itemsPaid.otherFees)) {
+              other = patient.itemsPaid.otherFees.reduce((acc, f) => acc + Number(f.amount || 0), 0);
+            }
+            amount = cons + med + diet + other;
+          }
+          if (!amount) amount = getPatientTotalPaid(patient);
+        } else {
+          amount = getPatientTotalPaid(patient);
+          method = m.toUpperCase();
+        }
+      }
       const dateTime = patient.paymentCollectedAt ? new Date(patient.paymentCollectedAt).toLocaleString() : (patient.appointmentDate ? formatDateToDisplay(patient.appointmentDate) : "N/A");
       const status = patient.paymentStatus === 'paid' ? "PAID" : "NOT PAID";
       return [
@@ -1708,8 +1730,31 @@ const SuperAdminDashboard = () => {
         branch: p.branchName || 'Main Branch',
         doctorName: p.doctor || p.doctorName || p.assignDoctor || 'N/A',
         source: p.source || 'Walk-in',
-        amount: p.paymentStatus === 'paid' ? getExactPatientAmount(p) : 0,
-        method: (p.paymentMethod || 'N/A').toUpperCase(),
+        amount: (() => {
+          if (p.paymentStatus !== 'paid') return 0;
+          const method = (p.paymentMethod || '').toLowerCase();
+          if (method === 'split' || method === 'app_split') {
+            if (p.paymentSplitDetails) {
+               return Number(p.paymentSplitDetails.cash || 0) + Number(p.paymentSplitDetails.upi || 0);
+            }
+            if (p.itemsPaid) {
+              const cons = Number(p.itemsPaid.consultation || 0);
+              const med = Number(p.itemsPaid.medicine || 0);
+              const diet = Number(p.itemsPaid.dietPlan || 0);
+              let other = 0;
+              if (Array.isArray(p.itemsPaid.otherFees)) {
+                other = p.itemsPaid.otherFees.reduce((acc, f) => acc + Number(f.amount || 0), 0);
+              }
+              const tot = cons + med + diet + other;
+              if (tot > 0) return tot;
+            }
+          }
+          return getExactPatientAmount(p);
+        })(),
+        method: (() => {
+          const m = (p.paymentMethod || 'N/A').toUpperCase();
+          return (m === 'SPLIT' || m === 'APP_SPLIT') ? 'CASH/UPI' : m;
+        })(),
         dateTime: dateStr,
         timestamp,
         status: p.paymentStatus === 'paid' ? 'PAID' : 'NOT PAID',
@@ -1740,8 +1785,31 @@ const SuperAdminDashboard = () => {
         branch: tr.branchName || 'Main Branch',
         doctorName: tr.doctor || tr.doctorName || tr.prescribedBy || patientDoc?.doctor || patientDoc?.doctorName || patientDoc?.assignDoctor || 'N/A',
         source: tr.source || 'Walk-in',
-        amount: Number(tr.amount) || 0,
-        method: (tr.method || 'N/A').toUpperCase(),
+        amount: (() => {
+          let amt = Number(tr.amount) || 0;
+          const isSplit = tr.paymentId && typeof tr.paymentId === 'string' && tr.paymentId.includes('SPLIT');
+          const m = (tr.method || 'N/A').toUpperCase();
+          if (isSplit || m === 'SPLIT' || m === 'APP_SPLIT') {
+             if (tr.itemsPaid) {
+               const cons = Number(tr.itemsPaid.consultation || 0);
+               const med = Number(tr.itemsPaid.medicine || 0);
+               const diet = Number(tr.itemsPaid.dietPlan || 0);
+               let other = 0;
+               if (Array.isArray(tr.itemsPaid.otherFees)) {
+                   other = tr.itemsPaid.otherFees.reduce((acc, f) => acc + Number(f.amount || 0), 0);
+               }
+               const tot = cons + med + diet + other;
+               if (tot > 0) amt = tot;
+             }
+          }
+          return amt;
+        })(),
+        method: (() => {
+          let m = (tr.method || 'N/A').toUpperCase();
+          const isSplit = tr.paymentId && typeof tr.paymentId === 'string' && tr.paymentId.includes('SPLIT');
+          if (isSplit || m === 'SPLIT' || m === 'APP_SPLIT') return 'CASH/UPI';
+          return m;
+        })(),
         dateTime: fullDateTime,
         timestamp,
         status: 'PAID',
@@ -1768,7 +1836,11 @@ const SuperAdminDashboard = () => {
         doctorName: f.doctor || f.doctorName || patientDoc?.doctor || patientDoc?.doctorName || patientDoc?.assignDoctor || 'N/A',
         source: 'N/A',
         amount: Number(f.amountPaid) || 0,
-        method: 'N/A',
+        method: (() => {
+          let m = (f.method || f.paymentMethod || 'N/A').toUpperCase();
+          if (m === 'SPLIT' || m === 'APP_SPLIT') return 'CASH/UPI';
+          return m;
+        })(),
         dateTime: dateStr,
         timestamp,
         status: 'PAID',
